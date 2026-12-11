@@ -1,0 +1,1216 @@
+/**
+ * Contrôleur de l'éditeur : état du projet, sélection, historique, bibliothèque de matériaux,
+ * liaison UI ↔ scène.
+ */
+import * as THREE from 'three';
+import {
+  cloneBoard, createBoard, createProject, isCylinder, newId, nextBoardName, normalizeTaper, round, truncateText,
+  type Board, type Project, type Vec3,
+} from '../core/model';
+import { History } from '../core/history';
+import { boardAabb, DEFAULT_SNAP, unionAabb, type SnapOptions } from '../core/snap';
+import {
+  cleanupGroups, elementCount, expandToGroups, linkBoards, nudgeAxes, nudgeStep, regroupCopies, unlinkBoards,
+} from '../core/link';
+import { Viewer, type ViewName } from '../scene/viewer';
+import { BoardMeshes } from '../scene/boardMeshes';
+import { MaterialResolver } from '../scene/materials';
+import { Gizmo, type GizmoMode } from '../scene/gizmo';
+import { EdgeHighlight } from '../scene/edgeHighlight';
+import { boardEdges, edgeJoinDelta, pointSegmentDistance2D, type Edge } from '../core/edges';
+
+/** Arête désignée : planche + index dans boardEdges(). */
+interface EdgeRef {
+  boardId: string;
+  index: number;
+}
+import { IMPORT_EXTENSIONS, MaterialLibrary, type LibraryPatch } from '../materials/library';
+import { isCancelled, platform, type Platform } from '../platform';
+import { formatBytes } from '../core/ambientcg';
+import { BoardList } from './boardList';
+import { PropertiesPanel, type BoardPatch } from './properties';
+import { LibraryPanel, MATERIAL_DRAG_TYPE, type ApplySlot, type ApplyTarget } from './libraryPanel';
+import { openOnlineDialog } from './onlineDialog';
+import { choiceDialog, confirmDialog } from './confirmDialog';
+import { openTemplateDialog, type TemplateKind } from './templateDialog';
+import { $, h, isTyping, parseNumber } from './dom';
+import {
+  buildProjectJson, nameFromFileName, planMaterialMerge, projectFileName, projectFingerprint, referencedMaterialIds, remapBoards,
+  PROJECT_EXTENSION, ProjectFileError, ZIP_LIMITS, type ProjectView,
+} from '../core/projectFile';
+import { packProjectZip, rejectOversizedImages, unpackProjectZip } from '../core/projectZip';
+import { buildCutList, cutListToCsv } from '../core/cutlist';
+import { exportGlb } from '../export/gltf';
+import { DropdownMenu } from './menu';
+import { cutListDialog, infoDialog, pngDialog, shortcutsDialog } from './exportDialogs';
+
+const VIEW_HELP: Record<ViewName, string> = {
+  orbit: 'Clic gauche : tourner · Clic droit : déplacer · Molette : zoom',
+  face: 'Vue de face — Clic droit : déplacer · Molette : zoom',
+  dessus: 'Vue de dessus — Clic droit : déplacer · Molette : zoom',
+  cote: 'Vue de côté — Clic droit : déplacer · Molette : zoom',
+};
+
+function errorText(e: unknown): string {
+  return e instanceof Error ? e.message : String(e);
+}
+
+const PROJECT_FILTERS = [{ name: 'Projet Meuble3D', extensions: [PROJECT_EXTENSION] }];
+/** Taille maximale d'un fichier .meuble3d lu (contenu ≤ ZIP_LIMITS.maxTotalBytes, plus une marge). */
+const MAX_PROJECT_FILE_BYTES = ZIP_LIMITS.maxTotalBytes + 64 * 1024 ** 2;
+/** Taille maximale d'un fichier choisi à l'import d'un matériau (ZIP ambientCG ou image). */
+const MAX_IMPORT_FILE_BYTES = 1024 ** 3;
+
+/** F5, Ctrl+F5, Ctrl+R, Ctrl+Maj+R (rechargement), Ctrl+P (impression), Ctrl+F (recherche). */
+function isBrowserShortcut(e: KeyboardEvent): boolean {
+  const ctrl = e.ctrlKey || e.metaKey;
+  if (e.key === 'F5' || e.key === 'BrowserRefresh') return true;
+  const k = e.key.toLowerCase();
+  return ctrl && !e.altKey && (k === 'r' || k === 'p' || k === 'f');
+}
+
+function baseName(path: string): string {
+  return path.split(/[\\/]/).pop() || path;
+}
+
+export class Editor {
+  project: Project = createProject();
+  /** Identifiants sélectionnés, dans l'ordre ; le dernier est la planche principale. */
+  selection: string[] = [];
+  readonly history: History<Project>;
+  readonly snap: SnapOptions = { ...DEFAULT_SNAP };
+
+  readonly platform: Platform = platform();
+  readonly library: MaterialLibrary;
+  readonly viewer: Viewer;
+  readonly resolver: MaterialResolver;
+  private readonly meshes: BoardMeshes;
+  readonly gizmo: Gizmo;
+  private readonly list: BoardList;
+  private readonly props: PropertiesPanel;
+  private readonly libraryPanel: LibraryPanel;
+  private readonly raycaster = new THREE.Raycaster();
+  private statusTimer = 0;
+  /** Chargement initial de la bibliothèque (attendu par les tests et les captures). */
+  readonly ready: Promise<void>;
+  /** Chemin du fichier projet (Tauri) : réutilisé par « Enregistrer ». */
+  filePath: string | null = null;
+  /** Le chemin a déjà été écrit avec succès (autorisé par pick_save pour la session). */
+  private filePathWritable = false;
+  /** Nom du fichier projet courant (affichage, nom proposé à l'enregistrement). */
+  fileName: string | null = null;
+  /** Empreinte du projet au dernier enregistrement / ouverture (indicateur « * »). */
+  private savedFingerprint: string;
+  private fileMenu!: DropdownMenu;
+  /** Opération de fichier en cours (évite les doubles déclenchements). */
+  private busy = false;
+  /** Dernier état « modifié » signalé à la plateforme (protection de la fermeture). */
+  private reportedDirty = false;
+  /** Dialogue de fermeture déjà affiché. */
+  private closing = false;
+  /** Dernier déplacement aux flèches (pour regrouper les appuis dans une seule annulation). */
+  private lastNudge: { time: number; ids: string } | null = null;
+  /** Mode « Joindre » (choix de deux arêtes). */
+  private edgeMode = false;
+  private edgeFirst: EdgeRef | null = null;
+  private edgeHover: EdgeRef | null = null;
+  private readonly edgeHighlight: EdgeHighlight;
+
+  constructor() {
+    this.history = new History(this.project);
+    this.library = new MaterialLibrary(this.platform);
+    this.savedFingerprint = this.fingerprint();
+    this.viewer = new Viewer($('viewport'));
+    this.resolver = new MaterialResolver(this.library, this.viewer.renderer, (msg) => this.status(msg, true));
+    this.meshes = new BoardMeshes(this.viewer.boardsGroup, this.resolver);
+    this.edgeHighlight = new EdgeHighlight(this.viewer.scene, this.viewer.canvas);
+    this.gizmo = new Gizmo(this.viewer, {
+      selectedBoards: () => this.selectedBoards(),
+      otherBoards: () => this.project.boards.filter((b) => !this.selection.includes(b.id)),
+      snapOptions: () => this.snap,
+      onLiveChange: () => {
+        this.meshes.updateTransforms(this.selectedBoards());
+        this.props.render(this.selectedBoards());
+      },
+      onCommit: () => this.commit(),
+    });
+    this.list = new BoardList($('board-list'), $('board-count'), {
+      select: (id, additive, single) => this.select(id, additive, single),
+      rename: (id, name) => this.updateBoard(id, { name }),
+    });
+    this.props = new PropertiesPanel($('properties'), {
+      apply: (id, patch) => this.updateBoard(id, patch),
+      error: (msg) => this.status(msg, true),
+      materials: () => this.library.materials,
+    });
+    this.libraryPanel = new LibraryPanel($('library'), this.library, {
+      importFiles: () => void this.importMaterials(false),
+      importFolder: () => void this.importMaterials(true),
+      openOnline: () => openOnlineDialog(this.library, {
+        imported: (m) => {
+          this.libraryPanel.setActive(m.id);
+          this.status(`Matériau « ${m.name} » téléchargé et ajouté à la bibliothèque.`);
+        },
+        failed: (name, e) => {
+          if (isCancelled(e)) this.status(`Téléchargement de « ${name} » annulé.`);
+          else this.status(`Téléchargement de « ${name} » impossible : ${errorText(e)}`, true);
+        },
+      }),
+      apply: (id, slot, target) => this.applyMaterial(id, slot, target),
+      update: (id, patch) => void this.updateMaterial(id, patch),
+      remove: (id) => void this.removeMaterial(id),
+      error: (msg) => this.status(msg, true),
+      counts: () => ({ selected: this.selection.length, total: this.project.boards.length }),
+      usage: (id) => this.project.boards.filter((b) => b.materialId === id || b.edgeMaterialId === id).length,
+    });
+    this.library.onChange(() => this.refresh());
+    this.library.onDownloads(() => this.renderDownloads());
+    this.bindToolbar();
+    this.bindTabs();
+    this.bindViewport();
+    this.bindKeyboard();
+    this.applySnapSettings();
+    this.refresh();
+    this.viewer.frame(null);
+    this.ready = this.library.load().then(() => {
+      if (this.library.warning) {
+        this.status(this.library.warning, true);
+        void infoDialog('Bibliothèque de matériaux', this.library.warning);
+      }
+    }, (e) => {
+      this.status(`Bibliothèque de matériaux illisible : ${errorText(e)}`, true);
+    });
+    this.bindWindow();
+  }
+
+  // ------------------------------------------------------------------ état
+
+  selectedBoards(): Board[] {
+    return this.selection
+      .map((id) => this.project.boards.find((b) => b.id === id))
+      .filter((b): b is Board => !!b);
+  }
+
+  /** Valide l'état courant dans l'historique et rafraîchit l'interface. */
+  commit(): void {
+    this.lastNudge = null;
+    this.history.commit(this.project);
+    this.refresh();
+  }
+
+  refresh(): void {
+    const ids = new Set(this.project.boards.map((b) => b.id));
+    this.selection = this.selection.filter((id) => ids.has(id));
+    const sel = new Set(this.selection);
+    this.meshes.sync(this.project.boards, sel);
+    this.list.render(this.project.boards, sel);
+    this.props.render(this.selectedBoards());
+    this.libraryPanel.render();
+    // Mode Joindre : pas de gizmo (il intercepterait les clics sur les arêtes).
+    this.gizmo.attach(this.edgeMode ? [] : this.selectedBoards());
+    if (this.edgeMode) {
+      // Annuler/rétablir pendant le choix : l'arête choisie suit sa planche (ou disparaît avec elle).
+      if (this.edgeFirst && !this.project.boards.some((b) => b.id === this.edgeFirst!.boardId)) this.edgeFirst = null;
+      this.edgeHighlight.set('picked', this.edgeOf(this.edgeFirst));
+      this.edgeHighlight.set('hover', this.edgeOf(this.edgeHover));
+    }
+    const box = this.contentBox();
+    if (box) this.viewer.fitShadow(box);
+    ($('btn-undo') as HTMLButtonElement).disabled = !this.history.canUndo;
+    ($('btn-redo') as HTMLButtonElement).disabled = !this.history.canRedo;
+    ($('btn-duplicate') as HTMLButtonElement).disabled = sel.size === 0;
+    ($('btn-delete') as HTMLButtonElement).disabled = sel.size === 0;
+    const elements = elementCount(this.project.boards, this.selection);
+    ($('btn-link') as HTMLButtonElement).disabled = elements < 2;
+    ($('btn-join') as HTMLButtonElement).disabled = this.project.boards.length < 2;
+    ($('btn-unlink') as HTMLButtonElement).disabled = !this.selectedBoards().some((b) => b.groupId);
+    this.updateTitle();
+  }
+
+  /** Le projet a-t-il des modifications non enregistrées ? */
+  get dirty(): boolean {
+    return this.fingerprint() !== this.savedFingerprint;
+  }
+
+  /** Empreinte du projet et des matériaux utilisés (leur copie est enregistrée dans le projet). */
+  private fingerprint(): string {
+    return projectFingerprint(this.project, this.library.materials);
+  }
+
+  /** Titre de la fenêtre « Nom* — Meuble3D », champ du nom et pastille de modification. */
+  private updateTitle(): void {
+    const dirty = this.dirty;
+    const title = `${this.project.name}${dirty ? '*' : ''} — Meuble3D`;
+    const input = $('project-name') as HTMLInputElement;
+    if (document.activeElement !== input) input.value = this.project.name;
+    input.title = this.fileName ? `Fichier : ${this.filePath ?? this.fileName}` : 'Projet non enregistré';
+    $('dirty-mark').hidden = !dirty;
+    if (dirty !== this.reportedDirty) {
+      this.reportedDirty = dirty;
+      this.platform.setDirty(dirty);
+    }
+    if (document.title !== title) {
+      document.title = title;
+      if (this.platform.kind === 'tauri') {
+        // Nécessite la permission core:window:allow-set-title (sinon ignoré : le titre HTML reste à jour).
+        import('@tauri-apps/api/window').then(({ getCurrentWindow }) => getCurrentWindow().setTitle(title)).catch(() => {});
+      }
+    }
+  }
+
+  status(msg: string, error = false): void {
+    const el = $('status');
+    el.textContent = msg;
+    el.classList.toggle('error', error);
+    window.clearTimeout(this.statusTimer);
+    this.statusTimer = window.setTimeout(() => {
+      el.textContent = 'Prêt.';
+      el.classList.remove('error');
+    }, error ? 8000 : 5000);
+  }
+
+  // ------------------------------------------------------------------ actions
+
+  /**
+   * Sélection d'une planche. Une planche liée entraîne tout son groupe, sauf avec `single`
+   * (Alt+clic) qui ne prend que la planche visée (pour la modifier seule).
+   */
+  select(id: string | null, additive = false, single = false): void {
+    if (this.gizmo.dragging) return;
+    const group = (x: string) => (single ? [x] : expandToGroups(this.project.boards, [x]));
+    if (id === null) {
+      if (!additive) this.selection = [];
+    } else if (additive) {
+      const members = group(id);
+      this.selection = this.selection.includes(id)
+        ? this.selection.filter((s) => !members.includes(s))
+        : [...this.selection.filter((s) => !members.includes(s)), ...members];
+    } else {
+      this.selection = group(id);
+    }
+    this.refresh();
+  }
+
+  /** Lie les planches sélectionnées (et leurs groupes) : elles se déplacent ensuite ensemble. */
+  linkSelection(): void {
+    if (elementCount(this.project.boards, this.selection) < 2) {
+      this.status('Sélectionnez au moins deux planches (Maj+clic) pour les lier.', true);
+      return;
+    }
+    const n = linkBoards(this.project.boards, this.selection, newId('g'));
+    this.selection = expandToGroups(this.project.boards, this.selection);
+    this.commit();
+    this.status(`${n} planches liées : elles se déplacent maintenant ensemble (Alt+clic pour en sélectionner une seule).`);
+  }
+
+  unlinkSelection(): void {
+    const n = unlinkBoards(this.project.boards, this.selection);
+    if (n === 0) { this.status('Aucune planche liée dans la sélection.', true); return; }
+    this.commit();
+    this.status(`${n} planches déliées.`);
+  }
+
+  // ------------------------------------------------------------------ joindre par arêtes
+
+  /** Mode « Joindre » : clic sur une arête de la pièce fixe, puis sur une arête de la pièce à déplacer. */
+  startEdgeJoin(): void {
+    if (this.project.boards.length < 2) {
+      this.status('Joindre : il faut au moins deux planches.', true);
+      return;
+    }
+    this.edgeMode = true;
+    this.edgeFirst = null;
+    this.edgeHover = null;
+    this.edgeHighlight.clear();
+    $('btn-join').classList.add('active');
+    this.viewer.canvas.classList.add('edge-mode');
+    this.refresh();
+    this.status('Joindre : cliquez sur l\'arête de la pièce FIXE (Échap pour annuler).');
+  }
+
+  cancelEdgeJoin(message = true): void {
+    if (!this.edgeMode) return;
+    this.edgeMode = false;
+    this.edgeFirst = null;
+    this.edgeHover = null;
+    this.edgeHighlight.clear();
+    $('btn-join').classList.remove('active');
+    this.viewer.canvas.classList.remove('edge-mode');
+    this.viewer.canvas.style.cursor = '';
+    this.refresh();
+    if (message) this.status('Joindre annulé.');
+  }
+
+  /** Arête la plus proche du pointeur (≤ 14 px), sur la planche survolée en priorité. */
+  private edgeAt(clientX: number, clientY: number): EdgeRef | null {
+    const rect = this.viewer.canvas.getBoundingClientRect();
+    const p: [number, number] = [clientX - rect.left, clientY - rect.top];
+    const cam = this.viewer.camera;
+    const toScreen = (v: Vec3): [number, number] | null => {
+      const s = new THREE.Vector3(...v).project(cam);
+      if (s.z < -1 || s.z > 1) return null;
+      return [(s.x + 1) / 2 * rect.width, (1 - s.y) / 2 * rect.height];
+    };
+    const best = (boards: Board[], limit: number): EdgeRef | null => {
+      let found: EdgeRef | null = null;
+      let bestD = limit;
+      for (const b of boards) {
+        boardEdges(b).forEach((edge, index) => {
+          const a = toScreen(edge.a);
+          const c = toScreen(edge.b);
+          if (!a || !c) return;
+          const d = pointSegmentDistance2D(p, a, c);
+          if (d < bestD) { bestD = d; found = { boardId: b.id, index }; }
+        });
+      }
+      return found;
+    };
+    const hitId = this.boardAt(clientX, clientY);
+    const hit = hitId ? this.project.boards.find((b) => b.id === hitId) : undefined;
+    return (hit && best([hit], 14)) || best(this.project.boards, 10);
+  }
+
+  private edgeOf(ref: EdgeRef | null): Edge | null {
+    if (!ref) return null;
+    const b = this.project.boards.find((x) => x.id === ref.boardId);
+    return b ? boardEdges(b)[ref.index] ?? null : null;
+  }
+
+  private edgeHoverAt(clientX: number, clientY: number): void {
+    this.edgeHover = this.edgeAt(clientX, clientY);
+    this.edgeHighlight.set('hover', this.edgeOf(this.edgeHover));
+    this.viewer.canvas.style.cursor = this.edgeHover ? 'pointer' : 'crosshair';
+  }
+
+  private edgeClick(clientX: number, clientY: number): void {
+    const ref = this.edgeAt(clientX, clientY);
+    if (!ref) {
+      this.status('Aucune arête ici : visez une arête (elle s\'allume en jaune au survol).', true);
+      return;
+    }
+    const first = this.edgeFirst && this.project.boards.some((b) => b.id === this.edgeFirst!.boardId) ? this.edgeFirst : null;
+    const sameElement = first && expandToGroups(this.project.boards, [first.boardId]).includes(ref.boardId);
+    if (!first || sameElement) {
+      // Premier choix (ou nouveau choix sur la même pièce / le même groupe).
+      this.edgeFirst = ref;
+      this.edgeHighlight.set('picked', this.edgeOf(ref));
+      const name = this.project.boards.find((b) => b.id === ref.boardId)?.name ?? '';
+      this.status(`Arête de « ${name} » choisie (fixe). Cliquez maintenant sur l'arête de la pièce à DÉPLACER.`);
+      return;
+    }
+    const fixedEdge = this.edgeOf(first)!;
+    const movingEdge = this.edgeOf(ref)!;
+    const delta = edgeJoinDelta(fixedEdge, movingEdge);
+    const moving = new Set(expandToGroups(this.project.boards, [ref.boardId]));
+    for (const b of this.project.boards) {
+      if (!moving.has(b.id)) continue;
+      b.position = [round(b.position[0] + delta[0], 3), round(b.position[1] + delta[1], 3), round(b.position[2] + delta[2], 3)];
+    }
+    linkBoards(this.project.boards, [first.boardId, ref.boardId], newId('g'));
+    const fixedName = this.project.boards.find((b) => b.id === first.boardId)?.name ?? '';
+    const movingName = this.project.boards.find((b) => b.id === ref.boardId)?.name ?? '';
+    this.edgeMode = false;
+    this.edgeFirst = null;
+    this.edgeHover = null;
+    this.edgeHighlight.clear();
+    $('btn-join').classList.remove('active');
+    this.viewer.canvas.classList.remove('edge-mode');
+    this.viewer.canvas.style.cursor = '';
+    this.selection = expandToGroups(this.project.boards, [ref.boardId]);
+    this.commit();
+    const moved = Math.hypot(...delta);
+    this.status(moved > 0
+      ? `« ${movingName} » déplacée de ${String(round(moved, 1)).replace('.', ',')} mm : arêtes collées à « ${fixedName} », pièces liées.`
+      : `Arêtes déjà collées : « ${movingName} » et « ${fixedName} » liées.`);
+  }
+
+  /**
+   * Déplacement fin aux flèches (outil Déplacer) : ←/→ et ↑/↓ suivent l'écran, Page↑/Page↓ l'axe
+   * restant. Pas : 1 mm, Maj 10 mm, Alt 0,1 mm. Les appuis rapprochés forment une seule annulation.
+   */
+  private nudge(key: string, e: KeyboardEvent): boolean {
+    if (this.gizmo.mode !== 'translate' || this.selection.length === 0) return false;
+    const cam = this.viewer.camera;
+    cam.updateMatrixWorld();
+    const m = cam.matrixWorld.elements;
+    const axes = nudgeAxes([m[0], m[1], m[2]], [m[4], m[5], m[6]]);
+    const dir: Record<string, { axis: 0 | 1 | 2; sign: number }> = {
+      ArrowRight: axes.horizontal,
+      ArrowLeft: { axis: axes.horizontal.axis, sign: -axes.horizontal.sign },
+      ArrowUp: axes.vertical,
+      ArrowDown: { axis: axes.vertical.axis, sign: -axes.vertical.sign },
+      PageUp: axes.depth,
+      PageDown: { axis: axes.depth.axis, sign: -1 },
+    };
+    const d = dir[key];
+    if (!d) return false;
+    const step = nudgeStep(e) * d.sign;
+    for (const b of this.selectedBoards()) b.position[d.axis] = round(b.position[d.axis] + step, 3);
+    const now = performance.now();
+    const sameGesture = this.lastNudge !== null && now - this.lastNudge.time < 1500
+      && this.lastNudge.ids === this.selection.join(',');
+    if (sameGesture) this.history.amend(this.project);
+    else this.history.commit(this.project);
+    this.refresh();
+    this.lastNudge = { time: now, ids: this.selection.join(',') };
+    const axisName = ['X', 'Y', 'Z'][d.axis];
+    this.status(`Déplacement ${step > 0 ? '+' : '−'}${String(Math.abs(round(step, 1))).replace('.', ',')} mm en ${axisName}.`);
+    return true;
+  }
+
+  selectAll(): void {
+    this.selection = this.project.boards.map((b) => b.id);
+    this.refresh();
+  }
+
+  /** Décale un groupe de planches pour le poser à droite du contenu existant. */
+  private placeBesideContent(boards: Board[]): void {
+    const existing = unionAabb(this.project.boards.map(boardAabb));
+    const incoming = unionAabb(boards.map(boardAabb));
+    if (!existing || !incoming) return;
+    const dx = existing.max[0] + 100 - incoming.min[0];
+    for (const b of boards) b.position[0] += dx;
+  }
+
+  addBoard(): void {
+    const name = nextBoardName(this.project.boards.map((b) => b.name));
+    const b = createBoard({ name, size: [600, 18, 300], position: [0, 9, 0] });
+    this.placeBesideContent([b]);
+    this.project.boards.push(b);
+    this.selection = [b.id];
+    this.commit();
+    this.status(`« ${b.name} » ajoutée.`);
+  }
+
+  insertBoards(boards: Board[], label: string): void {
+    this.placeBesideContent(boards);
+    this.project.boards.push(...boards);
+    this.selection = boards.map((b) => b.id);
+    this.commit();
+    this.frameAll();
+    this.status(`${label} inséré (${boards.length} planches).`);
+  }
+
+  /**
+   * Pieds sous la sélection (ou sous tout le projet si rien n'est sélectionné). Si le meuble est
+   * trop près du sol pour la hauteur choisie, tout le projet est surélevé d'autant (une seule
+   * entrée d'historique).
+   */
+  async insertLegs(): Promise<void> {
+    const sel = this.selectedBoards();
+    const target = sel.length > 0 ? sel : this.project.boards;
+    const box = unionAabb(target.map(boardAabb));
+    const ctx = box ? {
+      footprint: { minX: box.min[0], maxX: box.max[0], minZ: box.min[2], maxZ: box.max[2] },
+      bottomY: box.min[1],
+      note: `Quatre pieds seront posés sous ${sel.length > 0 ? 'la sélection' : 'le meuble'}`
+        + ' ; s\'il repose au sol, tout le projet sera surélevé de la hauteur des pieds.',
+    } : undefined;
+    const legs = await openTemplateDialog('pieds', ctx);
+    if (!legs || legs.length === 0) return;
+    if (!box) {
+      this.insertBoards(legs, 'Pieds');
+      return;
+    }
+    const lift = Math.max(0, legs[0].size[1] - box.min[1]);
+    if (lift > 0) for (const b of this.project.boards) b.position[1] += lift;
+    this.project.boards.push(...legs);
+    this.selection = legs.map((b) => b.id);
+    this.commit();
+    this.frameAll();
+    this.status(lift > 0 ? `4 pieds ajoutés ; meuble surélevé de ${Math.round(lift * 10) / 10} mm.` : '4 pieds ajoutés.');
+  }
+
+  async insertTemplate(kind: TemplateKind): Promise<void> {
+    if (kind === 'pieds') return this.insertLegs();
+    const boards = await openTemplateDialog(kind);
+    if (!boards) return;
+    const label = kind === 'caisson' ? 'Caisson' : kind === 'etagere' ? 'Étagère' : 'Tiroir';
+    this.insertBoards(boards, label);
+  }
+
+  duplicateSelection(): void {
+    const src = this.selectedBoards();
+    if (src.length === 0) return;
+    const box = unionAabb(src.map(boardAabb))!;
+    const dx = box.max[0] - box.min[0] + 50;
+    const copies = src.map((b) => {
+      const c = cloneBoard(b);
+      c.id = newId();
+      c.name = `${b.name} (copie)`;
+      c.position[0] += dx;
+      return c;
+    });
+    // Les copies d'un groupe forment un nouveau groupe, indépendant de l'original.
+    regroupCopies(copies, () => newId('g'));
+    this.project.boards.push(...copies);
+    this.selection = copies.map((c) => c.id);
+    this.commit();
+    this.status(`${copies.length} planche(s) dupliquée(s).`);
+  }
+
+  deleteSelection(): void {
+    if (this.selection.length === 0) return;
+    const n = this.selection.length;
+    const del = new Set(this.selection);
+    this.project.boards = this.project.boards.filter((b) => !del.has(b.id));
+    cleanupGroups(this.project.boards);
+    this.selection = [];
+    this.commit();
+    this.status(`${n} planche(s) supprimée(s).`);
+  }
+
+  updateBoard(id: string, patch: BoardPatch): void {
+    this.updateBoards([id], patch);
+  }
+
+  /** Applique la même modification à plusieurs planches : une seule entrée d'historique. */
+  updateBoards(ids: readonly string[], patch: BoardPatch): number {
+    const set = new Set(ids);
+    let n = 0;
+    for (const b of this.project.boards) {
+      if (!set.has(b.id)) continue;
+      n++;
+      if (patch.name !== undefined) b.name = patch.name;
+      if (patch.size) b.size = [...patch.size] as Vec3;
+      if (patch.position) b.position = [...patch.position] as Vec3;
+      if (patch.rotation) b.rotation = [...patch.rotation] as Vec3;
+      if (patch.materialId !== undefined) b.materialId = patch.materialId;
+      if (patch.edgeMaterialId !== undefined) b.edgeMaterialId = patch.edgeMaterialId;
+      if (patch.grain !== undefined) b.grain = patch.grain === 90 ? 90 : 0;
+      if (patch.texScaleMm !== undefined) b.texScaleMm = patch.texScaleMm;
+      if (patch.texOffset) b.texOffset = [patch.texOffset[0], patch.texOffset[1]];
+      if (patch.shape !== undefined) {
+        if (patch.shape === 'cylinder') {
+          b.shape = 'cylinder';
+          b.taper = normalizeTaper(b.taper);
+        } else {
+          delete b.shape;
+          delete b.taper;
+        }
+      }
+      if (patch.taper !== undefined && isCylinder(b)) b.taper = normalizeTaper(patch.taper);
+    }
+    if (n > 0) this.commit();
+    return n;
+  }
+
+  undo(): void {
+    const s = this.history.undo();
+    if (!s) return;
+    this.project = s;
+    this.refresh();
+    this.status('Annulé.');
+    void this.restoreRemovedMaterials();
+  }
+
+  redo(): void {
+    const s = this.history.redo();
+    if (!s) return;
+    this.project = s;
+    this.refresh();
+    this.status('Rétabli.');
+    void this.restoreRemovedMaterials();
+  }
+
+  /**
+   * Après annuler/rétablir : les matériaux supprimés pendant la session et de nouveau référencés
+   * par les planches sont remis dans la bibliothèque (leurs fichiers sont conservés jusqu'au
+   * prochain démarrage).
+   */
+  private async restoreRemovedMaterials(): Promise<void> {
+    const ids = referencedMaterialIds(this.project.boards).filter((id) => this.library.isRemoved(id));
+    if (ids.length === 0) return;
+    try {
+      const back = await this.library.restore(ids);
+      if (back.length) this.status(`Matériau${back.length > 1 ? 'x' : ''} ${back.map((m) => `« ${m.name} »`).join(', ')} restauré${back.length > 1 ? 's' : ''} dans la bibliothèque.`);
+    } catch (e) {
+      this.status(`Restauration du matériau impossible : ${errorText(e)}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ matériaux
+
+  /** Applique un matériau (faces ou chants) à la planche active, à la sélection ou à tout. */
+  applyMaterial(materialId: string | null, slot: ApplySlot, target: ApplyTarget): void {
+    const ids = target === 'all'
+      ? this.project.boards.map((b) => b.id)
+      : target === 'primary'
+        ? this.selection.slice(-1)
+        : [...this.selection];
+    if (ids.length === 0) {
+      this.status(target === 'all' ? 'Aucune planche dans le meuble.' : 'Sélectionnez d\'abord une ou plusieurs planches.', true);
+      return;
+    }
+    const patch: BoardPatch = slot === 'main' ? { materialId } : { edgeMaterialId: materialId };
+    const n = this.updateBoards(ids, patch);
+    const name = this.library.get(materialId)?.name ?? 'par défaut';
+    this.status(`Matériau « ${name} » appliqué aux ${slot === 'main' ? 'faces' : 'chants'} de ${n} planche(s).`);
+  }
+
+  private importing = false;
+
+  async importMaterials(folder: boolean): Promise<void> {
+    if (this.importing) return;
+    this.importing = true;
+    try {
+      const files = folder
+        ? await this.platform.pickDirectory({ title: 'Dossier du matériau', extensions: IMPORT_EXTENSIONS, maxBytes: MAX_IMPORT_FILE_BYTES })
+        : await this.platform.pickFiles({
+          title: 'Importer un matériau',
+          multiple: true,
+          maxBytes: MAX_IMPORT_FILE_BYTES,
+          filters: [{ name: 'Matériaux (ZIP ambientCG, images)', extensions: IMPORT_EXTENSIONS }],
+        });
+      if (files.length === 0) {
+        if (folder) this.status('Aucun fichier ZIP, JPG ou PNG lisible dans ce dossier.', true);
+        return;
+      }
+      this.libraryPanel.setBusy(`Import de ${files.length} fichier(s)…`);
+      const mats = await this.library.importPicked(files);
+      if (mats.length) this.libraryPanel.setActive(mats[mats.length - 1].id);
+      this.status(mats.length === 1 ? `Matériau « ${mats[0].name} » importé.` : `${mats.length} matériaux importés.`);
+    } catch (e) {
+      this.status(`Import impossible : ${errorText(e)}`, true);
+    } finally {
+      this.libraryPanel.setBusy(null);
+      this.importing = false;
+    }
+  }
+
+  async updateMaterial(id: string, patch: LibraryPatch): Promise<void> {
+    try {
+      await this.library.update(id, patch);
+    } catch (e) {
+      this.status(`Enregistrement de la bibliothèque impossible : ${errorText(e)}`, true);
+    }
+  }
+
+  async removeMaterial(id: string): Promise<void> {
+    const m = this.library.get(id);
+    if (!m) return;
+    const users = this.project.boards.filter((b) => b.materialId === id || b.edgeMaterialId === id);
+    const ok = await confirmDialog({
+      title: 'Supprimer le matériau',
+      message: h('div', {},
+        h('p', {}, `Supprimer « ${m.name} » de la bibliothèque ? Ses fichiers de texture seront effacés au prochain démarrage.`),
+        users.length ? h('p', {}, `${users.length} planche(s) l'utilisent : elles reprendront le bois clair par défaut.`) : null),
+      okLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    // Bibliothèque d'abord : en cas d'échec, ni les planches ni l'historique ne changent.
+    try {
+      await this.library.remove(id);
+    } catch (e) {
+      this.status(`Suppression impossible : ${errorText(e)}`, true);
+      return;
+    }
+    this.meshes.invalidateMaterial(id);
+    // Planches relues après l'attente (le projet a pu changer pendant le dialogue).
+    let n = 0;
+    for (const b of this.project.boards) {
+      if (b.materialId === id) { b.materialId = null; n++; }
+      if (b.edgeMaterialId === id) { b.edgeMaterialId = null; n++; }
+    }
+    if (n) this.commit();
+    else this.refresh();
+    this.status(n
+      ? `Matériau « ${m.name} » supprimé (Ctrl+Z le restaure avec ses planches).`
+      : `Matériau « ${m.name} » supprimé.`);
+  }
+
+  // ------------------------------------------------------------------ fichier projet
+
+  private setProjectName(raw: string): void {
+    const name = truncateText(raw.replace(/[\u0000-\u001f\u007f]/g, ' ').trim(), 200).trim() || 'Sans titre';
+    if (name === this.project.name) { this.updateTitle(); ($('project-name') as HTMLInputElement).value = name; return; }
+    this.project.name = name;
+    this.commit();
+    this.status(`Projet renommé « ${name} ».`);
+  }
+
+  /**
+   * Demande quoi faire des modifications non enregistrées : Enregistrer (puis continuer si
+   * l'enregistrement a réussi), Continuer sans enregistrer, ou Annuler.
+   */
+  private async confirmDiscard(action: string, discardLabel = 'Continuer sans enregistrer'): Promise<boolean> {
+    if (!this.dirty) return true;
+    const choice = await choiceDialog<'save' | 'discard' | 'cancel'>({
+      title: 'Modifications non enregistrées',
+      message: h('div', {},
+        h('p', {}, `Le projet « ${this.project.name} » contient des modifications non enregistrées.`),
+        h('p', {}, `${action} les fera perdre. Voulez-vous les enregistrer ?`)),
+      choices: [
+        { label: 'Annuler', value: 'cancel', id: 'discard-cancel' },
+        { label: discardLabel, value: 'discard', kind: 'danger', id: 'discard-ok' },
+        { label: 'Enregistrer', value: 'save', kind: 'primary', id: 'discard-save' },
+      ],
+      cancelValue: 'cancel',
+    });
+    if (choice === 'cancel') return false;
+    if (choice === 'discard') return true;
+    if (this.busy) {
+      // Enregistrement (ou ouverture) déjà en cours : on attend sa fin au lieu d'échouer en silence.
+      this.status('Opération sur le fichier en cours : attente de la fin…');
+      await this.waitNotBusy();
+      if (!this.dirty) return true;
+    }
+    const saved = await this.saveProject(false);
+    if (!saved) this.status('Projet non enregistré : action annulée.', true);
+    return saved && !this.dirty;
+  }
+
+  /** Attend la fin de l'opération de fichier en cours (enregistrement, ouverture). */
+  private async waitNotBusy(): Promise<void> {
+    while (this.busy) await new Promise((r) => setTimeout(r, 100));
+  }
+
+  /** Fermeture de la fenêtre demandée alors que le projet est modifié. */
+  async requestClose(): Promise<void> {
+    if (this.closing) return;
+    this.closing = true;
+    try {
+      if (document.querySelector('dialog[open]')) {
+        // Un autre dialogue est ouvert (export, téléchargement…) : on ne l'empile pas.
+        this.status('Fermez d\'abord le dialogue ouvert, puis fermez la fenêtre.', true);
+        return;
+      }
+      const downloads = this.library.downloads.size;
+      const ok = await this.confirmDiscard(
+        downloads ? `Quitter (et interrompre ${downloads} téléchargement(s))` : 'Quitter',
+        'Quitter sans enregistrer',
+      );
+      if (ok) await this.platform.confirmClose();
+    } catch (e) {
+      this.status(`Fermeture impossible : ${errorText(e)}`, true);
+    } finally {
+      this.closing = false;
+    }
+  }
+
+  /**
+   * Raccourcis du navigateur bloqués (F5, Ctrl+R…) : dans l'application de bureau, sauf si l'URL
+   * contient `?reload` (développement, tests automatisés qui rechargent la page au clavier).
+   */
+  private readonly blockBrowserKeys = this.platform.kind === 'tauri' && !new URLSearchParams(location.search).has('reload');
+
+  private bindWindow(): void {
+    this.platform.onCloseRequested(() => void this.requestClose());
+    // Navigateur : confirmation du navigateur avant de quitter/recharger une page modifiée, sauf en
+    // mode automatisé (navigator.webdriver : tests e2e qui rechargent la page).
+    if (this.platform.kind === 'browser' && !navigator.webdriver) {
+      window.addEventListener('beforeunload', (e) => {
+        if (!this.dirty) return;
+        e.preventDefault();
+        e.returnValue = ''; // anciens navigateurs
+      });
+    }
+    // Perte du contexte WebGL (mémoire graphique saturée, pilote réinitialisé) : message clair.
+    this.viewer.canvas.addEventListener('webglcontextlost', (e) => {
+      e.preventDefault(); // autorise la restauration par le navigateur
+      const msg = 'Affichage 3D interrompu : le contexte WebGL a été perdu (mémoire graphique saturée ou pilote réinitialisé). '
+        + 'Enregistrez votre projet ; si l\'affichage ne revient pas, redémarrez l\'application.';
+      this.status(msg, true);
+      void infoDialog('Affichage 3D interrompu', msg);
+    });
+    this.viewer.canvas.addEventListener('webglcontextrestored', () => {
+      this.status('Affichage 3D rétabli.');
+      this.refresh();
+    });
+  }
+
+  /** Indicateur des téléchargements en cours dans la barre d'état. */
+  private renderDownloads(): void {
+    const el = $('downloads-indicator');
+    const list = [...this.library.downloads.values()];
+    el.hidden = list.length === 0;
+    if (!list.length) { el.textContent = ''; return; }
+    const one = (d: (typeof list)[number]) => (d.phase === 'import'
+      ? `${d.name} : import…`
+      : d.total ? `${d.name} : ${Math.floor((d.received / d.total) * 100)} %` : `${d.name} : ${formatBytes(d.received)}`);
+    el.textContent = `⬇ ${list.length === 1 ? one(list[0]) : `${list.length} téléchargements (${list.map(one).join(' · ')})`}`;
+    el.title = list.map(one).join('\n');
+  }
+
+  /** Remplace le projet courant (nouveau / ouvert) : sélection vidée, historique réinitialisé. */
+  private loadProject(project: Project, file: { path: string | null; name: string | null }, view?: ProjectView): void {
+    this.gizmo.attach([]);
+    this.project = project;
+    this.selection = [];
+    this.history.reset(this.project);
+    this.savedFingerprint = this.fingerprint();
+    this.filePath = file.path;
+    this.filePathWritable = false;
+    this.fileName = file.name;
+    this.refresh();
+    this.setView(view?.view ?? 'orbit');
+    if (view?.camera && (view.view ?? 'orbit') === 'orbit') this.viewer.restoreOrbit(view.camera.position, view.camera.target);
+  }
+
+  async newProject(): Promise<void> {
+    if (this.busy || !(await this.confirmDiscard('Créer un nouveau projet'))) return;
+    this.loadProject(createProject(), { path: null, name: null });
+    this.status('Nouveau projet.');
+  }
+
+  async openProject(): Promise<void> {
+    if (this.busy || !(await this.confirmDiscard('Ouvrir un autre projet'))) return;
+    this.busy = true;
+    try {
+      // allowWrite : « Enregistrer » pourra réécrire ce fichier (Tauri).
+      const [file] = await this.platform.pickFiles({ title: 'Ouvrir un projet', filters: PROJECT_FILTERS, allowWrite: true, maxBytes: MAX_PROJECT_FILE_BYTES });
+      if (!file) return;
+      if (file.unread) throw new ProjectFileError(`« ${file.name} » n'est pas un projet Meuble3D (.${PROJECT_EXTENSION}).`);
+      this.status(`Ouverture de « ${file.name} »…`);
+      const unpacked = await unpackProjectZip(file.data, { fallbackName: nameFromFileName(file.name) });
+      rejectOversizedImages(unpacked); // images aux dimensions démesurées : matériau ignoré
+      const { project: parsed, files } = unpacked;
+      await this.library.load();
+      const plan = planMaterialMerge(parsed.materials, this.library.materials);
+      await this.library.addFromProject(plan.imports.map((i) => ({ material: i.material, files: files.get(i.sourceId) ?? new Map() })));
+      const project: Project = { version: 1, name: parsed.name, boards: remapBoards(parsed.boards, plan.remap), materials: [] };
+      this.loadProject(project, { path: file.path ?? null, name: file.name }, parsed.view);
+      if (!parsed.view?.camera) this.frameAll();
+      const imported = plan.imports.length;
+      this.status(`Projet « ${project.name} » ouvert (${project.boards.length} planche(s)${imported ? `, ${imported} matériau(x) ajouté(s) à la bibliothèque` : ''}).`);
+      if (parsed.warnings.length) {
+        await infoDialog('Projet ouvert avec des avertissements', `« ${file.name} » a été ouvert, mais certains éléments ont été corrigés :`, parsed.warnings);
+      }
+    } catch (e) {
+      const msg = e instanceof ProjectFileError ? e.message : `Ouverture impossible : ${errorText(e)}`;
+      this.status(msg, true);
+      await infoDialog('Ouverture impossible', msg);
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  /** Vue courante à enregistrer dans le projet. */
+  private viewState(): ProjectView {
+    const v: ProjectView = { view: this.viewer.view };
+    if (v.view === 'orbit') v.camera = this.viewer.orbitState();
+    return v;
+  }
+
+  /**
+   * Enregistre le projet. Tauri : « Enregistrer » réécrit le dernier fichier choisi par pick_save
+   * (autorisé pour la session) ; sinon dialogue. Navigateur : téléchargement à chaque fois.
+   */
+  async saveProject(as = false): Promise<boolean> {
+    if (this.busy) return false;
+    this.busy = true;
+    try {
+      const fingerprint = this.fingerprint();
+      const { json, missing } = buildProjectJson(this.project, this.library.materials, this.viewState());
+      const { bytes, warnings } = await packProjectZip(json, (id, f) => this.library.readFile(id, f));
+      const defaultName = this.fileName ?? projectFileName(this.project.name);
+      let where: string | null = null;
+      if (this.platform.kind === 'tauri' && !as && this.filePath) {
+        try {
+          await this.platform.writeFile(this.filePath, bytes);
+          where = this.filePath;
+        } catch (e) {
+          // Fichier ouvert (lecture seule autorisée) ou droits perdus : on redemande un emplacement.
+          if (this.filePathWritable) throw e;
+        }
+      }
+      if (!where) {
+        where = await this.platform.saveFile(as || !this.fileName ? projectFileName(this.project.name) : defaultName, bytes, PROJECT_FILTERS);
+        if (!where) return false;
+        if (this.platform.kind === 'tauri') this.filePath = where;
+      }
+      this.filePathWritable = this.platform.kind === 'tauri';
+      this.fileName = baseName(where);
+      this.savedFingerprint = fingerprint;
+      this.refresh();
+      const omitted = missing.length + warnings.length;
+      const done = this.platform.kind === 'tauri' ? `Projet enregistré : ${where}` : `Projet téléchargé : ${this.fileName}`;
+      this.status(omitted ? `${done} — ${omitted} élément(s) omis (voir le détail).` : done, omitted > 0);
+      const all = [
+        ...missing.map((id) => `Matériau « ${id} » absent de la bibliothèque : les planches concernées s'ouvriront en bois par défaut.`),
+        ...warnings,
+      ];
+      if (all.length) await infoDialog('Projet enregistré avec des avertissements', 'Le projet a été enregistré, mais :', all);
+      return true;
+    } catch (e) {
+      this.status(`Enregistrement impossible : ${errorText(e)}`, true);
+      return false;
+    } finally {
+      this.busy = false;
+    }
+  }
+
+  // ------------------------------------------------------------------ exports
+
+  private exportName(suffix: string, ext: string): string {
+    return projectFileName(suffix ? `${this.project.name} - ${suffix}` : this.project.name, ext);
+  }
+
+  /** Aperçu de la liste de découpe puis export CSV. */
+  async exportCutList(): Promise<void> {
+    const list = buildCutList(this.project.boards, (id) => this.library.get(id)?.name);
+    if (!(await cutListDialog(list, this.project.name))) return;
+    try {
+      const data = new TextEncoder().encode(cutListToCsv(list));
+      const where = await this.platform.saveFile(this.exportName('découpe', 'csv'), data, [{ name: 'Liste de découpe CSV', extensions: ['csv'] }]);
+      if (where) this.status(`Liste de découpe exportée : ${where}`);
+    } catch (e) {
+      this.status(`Export CSV impossible : ${errorText(e)}`, true);
+    }
+  }
+
+  /** Rendu PNG sans gizmo, grille ni sélection. */
+  async renderPng(opts: { width: number; height: number; transparent: boolean; ground: boolean }): Promise<Uint8Array> {
+    await this.resolver.idle();
+    const sel = new Set(this.selection);
+    this.meshes.sync(this.project.boards, new Set());
+    let blob: Promise<Blob>;
+    try {
+      blob = this.viewer.snapshot({ ...opts, hide: [this.gizmo.controls.getHelper(), ...this.edgeHighlight.objects()] });
+    } finally {
+      this.meshes.sync(this.project.boards, sel);
+    }
+    return new Uint8Array(await (await blob).arrayBuffer());
+  }
+
+  async exportPng(): Promise<void> {
+    const opts = await pngDialog(this.viewer.viewPixelSize(), this.viewer.maxRenderSize());
+    if (!opts) return;
+    try {
+      // Repli automatique : si le rendu échoue (mémoire graphique, taille refusée par le navigateur),
+      // nouvel essai à la moitié de la taille, jusqu'à 1024 px de côté.
+      let size = { width: opts.width, height: opts.height };
+      let data: Uint8Array | null = null;
+      let firstError: unknown = null;
+      for (;;) {
+        this.status(`Rendu ${size.width} × ${size.height} px…`);
+        try {
+          data = await this.renderPng({ ...opts, ...size });
+          break;
+        } catch (e) {
+          firstError ??= e;
+          if (Math.max(size.width, size.height) <= 1024) throw firstError;
+          size = { width: Math.max(1, Math.round(size.width / 2)), height: Math.max(1, Math.round(size.height / 2)) };
+        }
+      }
+      const reduced = size.width !== opts.width;
+      const where = await this.platform.saveFile(this.exportName('', 'png'), data, [{ name: 'Image PNG', extensions: ['png'] }]);
+      if (where) {
+        this.status(reduced
+          ? `Image exportée en taille réduite (${size.width} × ${size.height} px au lieu de ${opts.width} × ${opts.height} : rendu impossible à pleine taille, ${errorText(firstError)}) : ${where}`
+          : `Image exportée (${size.width} × ${size.height} px) : ${where}`, reduced);
+      }
+    } catch (e) {
+      this.status(`Export PNG impossible : ${errorText(e)}`, true);
+    }
+  }
+
+  async exportGlb(): Promise<void> {
+    if (this.project.boards.length === 0) { this.status('Aucune planche à exporter.', true); return; }
+    try {
+      this.status('Export GLB…');
+      await this.resolver.idle();
+      const data = await exportGlb(this.meshes.meshes(), this.project.name);
+      const where = await this.platform.saveFile(this.exportName('', 'glb'), data, [{ name: 'glTF binaire', extensions: ['glb'] }]);
+      if (where) this.status(`Modèle 3D exporté (${(data.length / 1024 / 1024).toFixed(1)} Mo, unités : mètres) : ${where}`);
+    } catch (e) {
+      this.status(`Export GLB impossible : ${errorText(e)}`, true);
+    }
+  }
+
+  // ------------------------------------------------------------------ vues
+
+  setMode(mode: GizmoMode): void {
+    this.gizmo.setMode(mode);
+    $('btn-mode-translate').classList.toggle('active', mode === 'translate');
+    $('btn-mode-rotate').classList.toggle('active', mode === 'rotate');
+  }
+
+  setView(view: ViewName): void {
+    this.viewer.setView(view, this.contentBox());
+    document.querySelectorAll<HTMLButtonElement>('.view-buttons [data-view]').forEach((btn) => {
+      btn.classList.toggle('active', btn.dataset.view === view);
+    });
+    $('view-help').textContent = VIEW_HELP[view];
+  }
+
+  frameAll(): void {
+    this.viewer.frame(this.contentBox());
+  }
+
+  private contentBox(): THREE.Box3 | null {
+    const u = unionAabb(this.project.boards.map(boardAabb));
+    return u ? new THREE.Box3(new THREE.Vector3(...u.min), new THREE.Vector3(...u.max)) : null;
+  }
+
+  private applySnapSettings(): void {
+    const grid = $('snap-grid') as HTMLInputElement;
+    const step = $('snap-step') as HTMLInputElement;
+    const edges = $('snap-edges') as HTMLInputElement;
+    const s = parseNumber(step.value);
+    this.snap.grid = grid.checked;
+    this.snap.gridStep = Number.isFinite(s) && s > 0 ? s : this.snap.gridStep;
+    step.value = String(this.snap.gridStep);
+    step.disabled = !grid.checked;
+    this.snap.edges = edges.checked;
+    this.gizmo.setRotationSnap(this.snap.grid ? 15 : null);
+  }
+
+  // ------------------------------------------------------------------ liaisons
+
+  private bindToolbar(): void {
+    const on = (id: string, fn: () => void) => $(id).addEventListener('click', fn);
+    on('btn-add', () => this.addBoard());
+    on('btn-duplicate', () => this.duplicateSelection());
+    on('btn-delete', () => this.deleteSelection());
+    on('btn-link', () => this.linkSelection());
+    on('btn-unlink', () => this.unlinkSelection());
+    on('btn-join', () => (this.edgeMode ? this.cancelEdgeJoin() : this.startEdgeJoin()));
+    on('btn-undo', () => this.undo());
+    on('btn-redo', () => this.redo());
+    on('btn-tpl-caisson', () => void this.insertTemplate('caisson'));
+    on('btn-tpl-etagere', () => void this.insertTemplate('etagere'));
+    on('btn-tpl-tiroir', () => void this.insertTemplate('tiroir'));
+    on('btn-tpl-pieds', () => void this.insertLegs());
+    on('btn-mode-translate', () => this.setMode('translate'));
+    on('btn-mode-rotate', () => this.setMode('rotate'));
+    on('btn-frame', () => this.frameAll());
+    on('btn-help', () => shortcutsDialog());
+    this.fileMenu = new DropdownMenu($('btn-file-menu') as HTMLButtonElement, $('file-menu'));
+    on('menu-new', () => void this.newProject());
+    on('menu-open', () => void this.openProject());
+    on('menu-save', () => void this.saveProject(false));
+    on('menu-saveas', () => void this.saveProject(true));
+    on('menu-csv', () => void this.exportCutList());
+    on('menu-png', () => void this.exportPng());
+    on('menu-glb', () => void this.exportGlb());
+    const nameInput = $('project-name') as HTMLInputElement;
+    nameInput.addEventListener('change', () => this.setProjectName(nameInput.value));
+    nameInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') nameInput.blur();
+      else if (e.key === 'Escape') { nameInput.value = this.project.name; nameInput.blur(); }
+    });
+    document.querySelectorAll<HTMLButtonElement>('.view-buttons [data-view]').forEach((btn) => {
+      btn.addEventListener('click', () => this.setView(btn.dataset.view as ViewName));
+    });
+    for (const id of ['snap-grid', 'snap-step', 'snap-edges']) {
+      $(id).addEventListener('change', () => this.applySnapSettings());
+    }
+  }
+
+  /** Onglets du panneau droit : Propriétés / Matériaux. */
+  showTab(tab: 'props' | 'materials'): void {
+    document.querySelectorAll<HTMLButtonElement>('.tabs [data-tab]').forEach((b) => {
+      const on = b.dataset.tab === tab;
+      b.classList.toggle('active', on);
+      b.setAttribute('aria-selected', String(on));
+    });
+    $('tab-props').hidden = tab !== 'props';
+    $('tab-materials').hidden = tab !== 'materials';
+  }
+
+  private bindTabs(): void {
+    document.querySelectorAll<HTMLButtonElement>('.tabs [data-tab]').forEach((b) => {
+      b.addEventListener('click', () => this.showTab(b.dataset.tab as 'props' | 'materials'));
+    });
+  }
+
+  private boardAt(clientX: number, clientY: number): string | null {
+    const canvas = this.viewer.canvas;
+    const rect = canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.viewer.camera);
+    const hit = this.raycaster.intersectObjects(this.meshes.meshes(), false)[0];
+    return (hit?.object.userData.boardId as string | undefined) ?? null;
+  }
+
+  private bindViewport(): void {
+    const canvas = this.viewer.canvas;
+    let down: { x: number; y: number; onGizmo: boolean } | null = null;
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0) return;
+      down = { x: e.clientX, y: e.clientY, onGizmo: this.gizmo.hovering };
+    });
+    canvas.addEventListener('pointermove', (e) => {
+      if (this.edgeMode && e.buttons === 0) this.edgeHoverAt(e.clientX, e.clientY);
+    });
+    canvas.addEventListener('pointerleave', () => {
+      if (this.edgeMode) { this.edgeHover = null; this.edgeHighlight.set('hover', null); }
+    });
+    canvas.addEventListener('pointerup', (e) => {
+      if (e.button !== 0 || !down) return;
+      const moved = Math.hypot(e.clientX - down.x, e.clientY - down.y);
+      const onGizmo = down.onGizmo;
+      down = null;
+      // Un clic sur une poignée du gizmo ne change pas la sélection, sauf Maj+clic (sans glisser) :
+      // la poignée centrale recouvre le centre de la planche active, Maj+clic doit pouvoir la retirer.
+      if (this.edgeMode) {
+        if (moved <= 4) this.edgeClick(e.clientX, e.clientY);
+        return;
+      }
+      if (moved > 4 || (onGizmo && !e.shiftKey)) return;
+      this.select(this.boardAt(e.clientX, e.clientY), e.shiftKey, e.altKey);
+    });
+    // Glisser-déposer d'une vignette de matériau sur une planche (Maj : chants).
+    canvas.addEventListener('dragover', (e) => {
+      if (e.dataTransfer?.types.includes(MATERIAL_DRAG_TYPE)) {
+        e.preventDefault();
+        e.dataTransfer.dropEffect = 'copy';
+      }
+    });
+    canvas.addEventListener('drop', (e) => {
+      const id = e.dataTransfer?.getData(MATERIAL_DRAG_TYPE);
+      if (!id) return;
+      e.preventDefault();
+      if (!this.library.get(id)) { this.status('Matériau inconnu : dépôt ignoré.', true); return; }
+      const boardId = this.boardAt(e.clientX, e.clientY);
+      if (!boardId) { this.status('Déposez la vignette sur une planche.', true); return; }
+      this.updateBoards([boardId], e.shiftKey ? { edgeMaterialId: id } : { materialId: id });
+      const b = this.project.boards.find((x) => x.id === boardId);
+      this.status(`Matériau « ${this.library.get(id)?.name ?? ''} » appliqué aux ${e.shiftKey ? 'chants' : 'faces'} de « ${b?.name ?? ''} ».`);
+    });
+  }
+
+  private bindKeyboard(): void {
+    window.addEventListener('keydown', (e) => {
+      // Rechargement / impression / recherche du navigateur : un rechargement perdrait le projet sans
+      // confirmation (pas de CloseRequested). Bloqués dans l'application de bureau, même sous un dialogue.
+      if (this.blockBrowserKeys && isBrowserShortcut(e)) { e.preventDefault(); return; }
+      if (document.querySelector('dialog[open]') || this.fileMenu.isOpen) return;
+      // Pendant un glisser du gizmo, aucun raccourci : l'état du glisser référence les planches courantes.
+      if (this.gizmo.dragging) return;
+      const ctrl = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      // Raccourcis de fichier : actifs même pendant une saisie (la saisie est d'abord validée).
+      if (e.key === 'F1') { e.preventDefault(); shortcutsDialog(); return; }
+      // Ctrl+Maj+N / Ctrl+Maj+O ne sont pas Nouveau / Ouvrir ; seul Ctrl+Maj+S (Enregistrer sous) existe.
+      if (ctrl && !e.altKey && (key === 's' || ((key === 'o' || key === 'n') && !e.shiftKey))) {
+        e.preventDefault();
+        if (isTyping(e)) (e.target as HTMLElement).blur();
+        if (key === 's') void this.saveProject(e.shiftKey);
+        else if (key === 'o') void this.openProject();
+        else void this.newProject();
+        return;
+      }
+      if (isTyping(e)) return;
+      if (ctrl && key === 'z' && !e.shiftKey) { e.preventDefault(); this.undo(); }
+      else if (ctrl && (key === 'y' || (key === 'z' && e.shiftKey))) { e.preventDefault(); this.redo(); }
+      else if (ctrl && key === 'd') { e.preventDefault(); this.duplicateSelection(); }
+      else if (ctrl && key === 'a') { e.preventDefault(); this.selectAll(); }
+      else if (ctrl && key === 'l') { e.preventDefault(); if (e.shiftKey) this.unlinkSelection(); else this.linkSelection(); }
+      else if (ctrl) return;
+      else if (e.key.startsWith('Arrow') || e.key === 'PageUp' || e.key === 'PageDown') {
+        if (this.nudge(e.key, e)) e.preventDefault();
+      }
+      else if (key === 'j') { if (this.edgeMode) this.cancelEdgeJoin(); else this.startEdgeJoin(); }
+      else if (e.key === 'Escape' && this.edgeMode) this.cancelEdgeJoin();
+      else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.deleteSelection(); }
+      else if (key === 'g') this.setMode('translate');
+      else if (key === 'r') this.setMode('rotate');
+      else if (key === 'f') this.frameAll();
+      else if (e.key === 'Escape') this.select(null);
+      else if (e.key === '?') { e.preventDefault(); shortcutsDialog(); }
+    });
+  }
+}

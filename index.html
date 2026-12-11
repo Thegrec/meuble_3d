@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Meuble3D</title>
+    <link rel="icon" href="data:," />
+  </head>
+  <body>
+    <div id="app">
+      <header class="toolbar" role="toolbar" aria-label="Barre d'outils">
+        <div class="brand">Meuble3D</div>
+        <div class="project-name" title="Nom du projet (cliquer pour renommer)">
+          <input type="text" id="project-name" value="Sans titre" aria-label="Nom du projet" spellcheck="false" maxlength="200" />
+          <span id="dirty-mark" class="dirty-mark" title="Modifications non enregistrées" hidden>●</span>
+        </div>
+        <div class="tool-group menu-wrap" aria-label="Fichier">
+          <button id="btn-file-menu" title="Menu Fichier : nouveau, ouvrir, enregistrer, exporter">Fichier ▾</button>
+          <div id="file-menu" class="menu" role="menu" aria-label="Fichier" hidden>
+            <button role="menuitem" id="menu-new">Nouveau<span class="sc">Ctrl+N</span></button>
+            <button role="menuitem" id="menu-open">Ouvrir…<span class="sc">Ctrl+O</span></button>
+            <button role="menuitem" id="menu-save">Enregistrer<span class="sc">Ctrl+S</span></button>
+            <button role="menuitem" id="menu-saveas">Enregistrer sous…<span class="sc">Ctrl+Maj+S</span></button>
+            <div class="menu-sep" role="separator"></div>
+            <div class="menu-label">Exporter</div>
+            <button role="menuitem" id="menu-csv">Liste de découpe (CSV)…</button>
+            <button role="menuitem" id="menu-png">Image PNG…</button>
+            <button role="menuitem" id="menu-glb">Modèle 3D (GLB)</button>
+          </div>
+        </div>
+        <div class="tool-group" aria-label="Planches">
+          <button id="btn-add" title="Ajouter une planche">＋ Planche</button>
+          <button id="btn-duplicate" title="Dupliquer la sélection (Ctrl+D)">Dupliquer</button>
+          <button id="btn-delete" title="Supprimer la sélection (Suppr)">Supprimer</button>
+        </div>
+        <div class="tool-group" aria-label="Liaisons">
+          <button id="btn-join" class="toggle" title="Joindre par les arêtes : cliquez l'arête de la pièce fixe, puis celle de la pièce à déplacer ; elles sont collées puis liées (J, Échap pour annuler)">Joindre</button>
+          <button id="btn-link" title="Lier la sélection : les planches se déplacent ensemble (Ctrl+L)">🔗 Lier</button>
+          <button id="btn-unlink" title="Délier les planches sélectionnées (Ctrl+Maj+L)">Délier</button>
+        </div>
+        <div class="tool-group" aria-label="Gabarits">
+          <span class="group-label">Gabarits</span>
+          <button id="btn-tpl-caisson" title="Insérer un caisson">Caisson</button>
+          <button id="btn-tpl-etagere" title="Insérer une étagère">Étagère</button>
+          <button id="btn-tpl-tiroir" title="Insérer un tiroir simple">Tiroir</button>
+          <button id="btn-tpl-pieds" title="Ajouter 4 pieds cylindriques ou coniques sous la sélection (ou sous tout le meuble)">Pieds</button>
+        </div>
+        <div class="tool-group" aria-label="Historique">
+          <button id="btn-undo" title="Annuler (Ctrl+Z)">↶ Annuler</button>
+          <button id="btn-redo" title="Rétablir (Ctrl+Y ou Ctrl+Maj+Z)">↷ Rétablir</button>
+        </div>
+        <div class="tool-group" aria-label="Outil">
+          <button id="btn-mode-translate" class="toggle active" title="Déplacer (G)">✥ Déplacer <kbd>G</kbd></button>
+          <button id="btn-mode-rotate" class="toggle" title="Pivoter (R)">⟳ Pivoter <kbd>R</kbd></button>
+        </div>
+        <div class="tool-group snap" aria-label="Magnétisme">
+          <span class="group-label">Magnétisme</span>
+          <label title="Aligner le coin de la sélection sur la grille"><input type="checkbox" id="snap-grid" checked /> Grille</label>
+          <label class="step" title="Pas de la grille en mm"><input type="number" id="snap-step" value="10" min="1" step="1" /> mm</label>
+          <label title="Coller les faces aux planches voisines (seuil 8 mm)"><input type="checkbox" id="snap-edges" checked /> Bord à bord</label>
+        </div>
+        <div class="tool-group help-group">
+          <button id="btn-help" title="Raccourcis clavier (? ou F1)" aria-label="Aide : raccourcis clavier">?</button>
+        </div>
+      </header>
+
+      <aside class="panel left" aria-label="Liste des planches">
+        <h2>Planches <span id="board-count" class="count">0</span></h2>
+        <ul id="board-list" class="board-list"></ul>
+        <p class="hint">Clic : sélectionner · Maj+clic : ajouter à la sélection · Double-clic : renommer</p>
+      </aside>
+
+      <main class="viewport" id="viewport">
+        <div class="view-buttons" role="group" aria-label="Vues">
+          <button data-view="orbit" class="toggle active" title="Vue 3D orbitale (perspective)">3D</button>
+          <button data-view="face" class="toggle" title="Vue de face (orthographique)">Face</button>
+          <button data-view="dessus" class="toggle" title="Vue de dessus (orthographique)">Dessus</button>
+          <button data-view="cote" class="toggle" title="Vue de côté (orthographique)">Côté</button>
+          <span class="sep"></span>
+          <button id="btn-frame" title="Cadrer tout (F)">⤢ Cadrer tout</button>
+        </div>
+        <div class="view-help" id="view-help">Clic gauche : tourner · Clic droit : déplacer · Molette : zoom</div>
+      </main>
+
+      <aside class="panel right" aria-label="Propriétés et matériaux">
+        <div class="tabs" role="tablist">
+          <button role="tab" data-tab="props" id="tab-btn-props" class="active" aria-selected="true">Propriétés</button>
+          <button role="tab" data-tab="materials" id="tab-btn-materials" aria-selected="false">Matériaux</button>
+        </div>
+        <section id="tab-props" class="tab-page" role="tabpanel"><div id="properties"></div></section>
+        <section id="tab-materials" class="tab-page" role="tabpanel" hidden><div id="library"></div></section>
+      </aside>
+
+      <footer class="statusbar"><span id="status" class="status-text">Prêt.</span><span id="downloads-indicator" class="downloads-indicator" title="" hidden></span></footer>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

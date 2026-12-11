@@ -1,0 +1,27 @@
+{
+  "searchQuery": {"q": "wood", "category": "wood", "type": "material"},
+  "numberOfResults": 105,
+  "nextPageHttp": "https://ambientcg.com/api/v2/full_json?category=wood&type=material&q=wood&sort=popular&limit=2&offset=2&include=downloadData%2CimageData",
+  "currentPageHttp": "https://ambientcg.com/api/v2/full_json?category=wood&type=material&q=wood&limit=2&offset=0&include=downloadData%2CimageData",
+  "foundAssets": [
+    {
+      "assetId": "Wood099",
+      "displayName": "Wood 099",
+      "category": "Wood",
+      "dataType": "Material",
+      "tags": ["wood", "planks"],
+      "dimensionX": 0, "dimensionY": 0, "dimensionZ": 0,
+      "downloadFolders": {"default": {"title": "Default", "downloadFiletypeCategories": {"zip": {"title": "ZIP", "downloads": [
+        {"fullDownloadPath": "https://ambientcg.com/get?file=Wood099_1K-JPG.zip", "downloadLink": "https://ambientcg.com/get?file=Wood099_1K-JPG.zip", "fileName": "Wood099_1K-JPG.zip", "size": 2906408, "filetype": "zip", "attribute": "1K-JPG", "zipContent": []},
+        {"fullDownloadPath": "https://ambientcg.com/get?file=Wood099_2K-JPG.zip", "downloadLink": "https://ambientcg.com/get?file=Wood099_2K-JPG.zip", "fileName": "Wood099_2K-JPG.zip", "size": 7562357, "filetype": "zip", "attribute": "2K-JPG", "zipContent": []},
+        {"fullDownloadPath": "https://ambientcg.com/get?file=Wood099_4K-JPG.zip", "downloadLink": "https://ambientcg.com/get?file=Wood099_4K-JPG.zip", "fileName": "Wood099_4K-JPG.zip", "size": 36302146, "filetype": "zip", "attribute": "4K-JPG", "zipContent": []},
+        {"fullDownloadPath": "https://ambientcg.com/get?file=Wood099_2K-PNG.zip", "downloadLink": "https://ambientcg.com/get?file=Wood099_2K-PNG.zip", "fileName": "Wood099_2K-PNG.zip", "size": 27548780, "filetype": "zip", "attribute": "2K-PNG", "zipContent": []}
+      ]}}}},
+      "previewImage": {
+        "64-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/64-PNG/Wood099.png",
+        "256-PNG": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-PNG/Wood099.png",
+        "256-JPG-242424": "https://acg-media.struffelproductions.com/file/ambientCG-Web/media/thumbnail/256-JPG-242424/Wood099.jpg"
+      }
+    }
+  ]
+}
