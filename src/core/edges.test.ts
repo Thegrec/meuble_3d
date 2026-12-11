@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { boardEdges, edgeJoinDelta, pointSegmentDistance2D, type Edge } from './edges';
-import { boardAabb } from './snap';
+import * as THREE from 'three';
+import {
+  axisAngleMatrix, boardEdges, edgeJoinDelta, eulerFromMatrix, normalizeAngle, pointSegmentDistance2D, rotateAboutLine, type Edge,
+} from './edges';
+import { boardAabb, rotationMatrix } from './snap';
 import type { Vec3 } from './model';
 
 const translate = (e: Edge, d: Vec3): Edge => ({
@@ -83,5 +86,52 @@ describe('pointSegmentDistance2D', () => {
     expect(pointSegmentDistance2D([5, 3], [0, 0], [10, 0])).toBe(3);
     expect(pointSegmentDistance2D([13, 4], [0, 0], [10, 0])).toBe(5);
     expect(pointSegmentDistance2D([1, 1], [0, 0], [0, 0])).toBeCloseTo(Math.SQRT2, 9);
+  });
+});
+
+describe('charnière : rotateAboutLine', () => {
+  // A : x 0..500, y 0..18 ; B (500×18×300) collée bout à bout : x 500..1000. Charnière = arête haute x=500, y=18, le long de Z.
+  const B = { size: [500, 18, 300] as Vec3, position: [750, 9, 0] as Vec3, rotation: [0, 0, 0] as Vec3 };
+  const point: Vec3 = [500, 18, -150];
+  const dir: Vec3 = [0, 0, 300];
+  const onHinge = (b: typeof B) => boardEdges(b).some((e) =>
+    [e.a, e.b].every((p) => Math.abs(p[0] - 500) < 0.01 && Math.abs(p[1] - 18) < 0.01));
+
+  it('+90° : la planche se redresse, son arête reste sur la charnière', () => {
+    const pose = rotateAboutLine(B, point, dir, 90);
+    expect(pose.position).toEqual([509, 268, 0]);
+    expect(pose.rotation).toEqual([0, 0, 90]);
+    const box = boardAabb({ ...B, ...pose });
+    expect(box.min.map((v) => Math.round(v))).toEqual([500, 18, -150]);
+    expect(box.max.map((v) => Math.round(v))).toEqual([518, 518, 150]);
+    expect(onHinge({ ...B, ...pose })).toBe(true);
+  });
+
+  it('−90° et 180° gardent aussi l\'arête sur la charnière', () => {
+    for (const deg of [-90, 180, 45]) expect(onHinge({ ...B, ...rotateAboutLine(B, point, dir, deg) })).toBe(true);
+    expect(rotateAboutLine(B, point, dir, 180)).toEqual({ position: [250, 27, 0], rotation: [0, 0, 180] });
+  });
+
+  it('compose avec une rotation existante (orientation équivalente)', () => {
+    const tilted = { ...B, rotation: [30, -20, 10] as Vec3 };
+    const pose = rotateAboutLine(tilted, [0, 0, 0], [1, 2, 3], 37);
+    const expected = new THREE.Matrix4().makeRotationAxis(new THREE.Vector3(1, 2, 3).normalize(), (37 * Math.PI) / 180)
+      .multiply(new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...tilted.rotation.map((d) => (d * Math.PI) / 180) as Vec3, 'XYZ')));
+    const got = new THREE.Matrix4().makeRotationFromEuler(new THREE.Euler(...pose.rotation.map((d) => (d * Math.PI) / 180) as Vec3, 'XYZ'));
+    got.elements.forEach((v, i) => expect(v).toBeCloseTo(expected.elements[i], 5));
+  });
+});
+
+describe('eulerFromMatrix / normalizeAngle', () => {
+  it('aller-retour avec rotationMatrix', () => {
+    for (const r of [[0, 0, 0], [10, 20, 30], [-45, 60, 170], [90, 0, 0], [0, 0, 180]] as Vec3[]) {
+      const back = rotationMatrix(eulerFromMatrix(rotationMatrix(r)));
+      rotationMatrix(r).forEach((v, i) => expect(back[i]).toBeCloseTo(v, 6));
+    }
+    expect(eulerFromMatrix(axisAngleMatrix([0, 1, 0], 90))[1]).toBeCloseTo(90, 4);
+  });
+
+  it('angles ramenés dans ]−180 ; 180]', () => {
+    expect([0, 90, 180, 270, -90, -180, 360, 450, -270].map(normalizeAngle)).toEqual([0, 90, 180, -90, -90, 180, 0, 90, 90]);
   });
 });

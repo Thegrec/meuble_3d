@@ -17,12 +17,29 @@ import { BoardMeshes } from '../scene/boardMeshes';
 import { MaterialResolver } from '../scene/materials';
 import { Gizmo, type GizmoMode } from '../scene/gizmo';
 import { EdgeHighlight } from '../scene/edgeHighlight';
-import { boardEdges, edgeJoinDelta, pointSegmentDistance2D, type Edge } from '../core/edges';
+import {
+  boardEdges, edgeJoinDelta, normalizeAngle, pointSegmentDistance2D, rotateAboutLine, type Edge,
+} from '../core/edges';
 
 /** Arête désignée : planche + index dans boardEdges(). */
 interface EdgeRef {
   boardId: string;
   index: number;
+}
+
+/**
+ * Charnière proposée après une jonction : la pièce déplacée (et son groupe d'avant la jonction)
+ * peut pivoter autour de l'arête collée. Valable tant que le projet n'a pas changé autrement.
+ */
+interface Hinge {
+  /** Pose de chaque pièce pivotante à 0° (position de jonction). */
+  origin: Map<string, { position: Vec3; rotation: Vec3 }>;
+  point: Vec3;
+  dir: Vec3;
+  angle: number;
+  name: string;
+  /** Projet sérialisé après la dernière application : toute autre modification ferme la charnière. */
+  snapshot: string;
 }
 import { IMPORT_EXTENSIONS, MaterialLibrary, type LibraryPatch } from '../materials/library';
 import { isCancelled, platform, type Platform } from '../platform';
@@ -115,6 +132,7 @@ export class Editor {
   private edgeFirst: EdgeRef | null = null;
   private edgeHover: EdgeRef | null = null;
   private readonly edgeHighlight: EdgeHighlight;
+  private hinge: Hinge | null = null;
 
   constructor() {
     this.history = new History(this.project);
@@ -213,7 +231,15 @@ export class Editor {
       if (this.edgeFirst && !this.project.boards.some((b) => b.id === this.edgeFirst!.boardId)) this.edgeFirst = null;
       this.edgeHighlight.set('picked', this.edgeOf(this.edgeFirst));
       this.edgeHighlight.set('hover', this.edgeOf(this.edgeHover));
+    } else {
+      if (this.hinge && JSON.stringify(this.project) !== this.hinge.snapshot) this.hinge = null;
+      const h = this.hinge;
+      this.edgeHighlight.set('picked', h
+        ? { a: h.point, b: [h.point[0] + h.dir[0], h.point[1] + h.dir[1], h.point[2] + h.dir[2]] }
+        : null);
+      this.edgeHighlight.set('hover', null);
     }
+    this.renderHinge();
     const box = this.contentBox();
     if (box) this.viewer.fitShadow(box);
     ($('btn-undo') as HTMLButtonElement).disabled = !this.history.canUndo;
@@ -319,6 +345,7 @@ export class Editor {
       return;
     }
     this.edgeMode = true;
+    this.hinge = null;
     this.edgeFirst = null;
     this.edgeHover = null;
     this.edgeHighlight.clear();
@@ -418,10 +445,63 @@ export class Editor {
     this.viewer.canvas.style.cursor = '';
     this.selection = expandToGroups(this.project.boards, [ref.boardId]);
     this.commit();
+    // Charnière : la pièce déplacée (et son ancien groupe) pivote autour de l'arête fixe.
+    const origin = new Map<string, { position: Vec3; rotation: Vec3 }>();
+    for (const b of this.project.boards) {
+      if (moving.has(b.id)) origin.set(b.id, { position: [...b.position] as Vec3, rotation: [...b.rotation] as Vec3 });
+    }
+    this.hinge = {
+      origin,
+      point: [...fixedEdge.a] as Vec3,
+      dir: [fixedEdge.b[0] - fixedEdge.a[0], fixedEdge.b[1] - fixedEdge.a[1], fixedEdge.b[2] - fixedEdge.a[2]],
+      angle: 0,
+      name: movingName,
+      snapshot: JSON.stringify(this.project),
+    };
+    this.refresh();
     const moved = Math.hypot(...delta);
-    this.status(moved > 0
+    this.status(`${moved > 0
       ? `« ${movingName} » déplacée de ${String(round(moved, 1)).replace('.', ',')} mm : arêtes collées à « ${fixedName} », pièces liées.`
-      : `Arêtes déjà collées : « ${movingName} » et « ${fixedName} » liées.`);
+      : `Arêtes déjà collées : « ${movingName} » et « ${fixedName} » liées.`} Panneau « Charnière » : faites-la pivoter autour de l'arête.`);
+  }
+
+  /**
+   * Charnière : place la pièce jointe à `deg` degrés de sa position de jonction, autour de l'arête
+   * collée. Tous les angles choisis forment une seule annulation avec la jonction.
+   */
+  setHingeAngle(deg: number): void {
+    const h = this.hinge;
+    if (!h || !Number.isFinite(deg)) return;
+    if (JSON.stringify(this.project) !== h.snapshot) { this.hinge = null; this.refresh(); return; }
+    const angle = normalizeAngle(deg);
+    for (const b of this.project.boards) {
+      const o = h.origin.get(b.id);
+      if (!o) continue;
+      const pose = angle === 0 ? { position: [...o.position] as Vec3, rotation: [...o.rotation] as Vec3 } : rotateAboutLine(o, h.point, h.dir, angle);
+      b.position = pose.position;
+      b.rotation = pose.rotation;
+    }
+    h.angle = angle;
+    this.lastNudge = null;
+    this.history.amend(this.project);
+    h.snapshot = JSON.stringify(this.project);
+    this.refresh();
+    this.status(`« ${h.name} » à ${String(angle).replace('.', ',')}° de sa position de jonction (Ctrl+Z annule la jonction).`);
+  }
+
+  closeHinge(): void {
+    if (!this.hinge) return;
+    this.hinge = null;
+    this.refresh();
+  }
+
+  private renderHinge(): void {
+    const h = this.hinge;
+    $('hinge-panel').hidden = !h;
+    if (!h) return;
+    $('hinge-title').textContent = `Charnière — « ${truncateText(h.name, 30)} »`;
+    const input = $('hinge-angle') as HTMLInputElement;
+    if (document.activeElement !== input) input.value = String(h.angle).replace('.', ',');
   }
 
   /**
@@ -1067,6 +1147,23 @@ export class Editor {
     on('btn-link', () => this.linkSelection());
     on('btn-unlink', () => this.unlinkSelection());
     on('btn-join', () => (this.edgeMode ? this.cancelEdgeJoin() : this.startEdgeJoin()));
+    const angleOf = () => this.hinge?.angle ?? 0;
+    on('hinge-m90', () => this.setHingeAngle(angleOf() - 90));
+    on('hinge-p90', () => this.setHingeAngle(angleOf() + 90));
+    on('hinge-180', () => this.setHingeAngle(angleOf() + 180));
+    on('hinge-zero', () => this.setHingeAngle(0));
+    on('hinge-done', () => this.closeHinge());
+    const hingeInput = $('hinge-angle') as HTMLInputElement;
+    const applyHingeInput = () => {
+      const v = parseNumber(hingeInput.value);
+      if (Number.isFinite(v)) this.setHingeAngle(v);
+      else { this.status('Angle invalide.', true); this.renderHinge(); }
+    };
+    hingeInput.addEventListener('change', applyHingeInput);
+    hingeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { hingeInput.blur(); }
+      else if (e.key === 'Escape') { hingeInput.value = String(angleOf()).replace('.', ','); hingeInput.blur(); }
+    });
     on('btn-undo', () => this.undo());
     on('btn-redo', () => this.redo());
     on('btn-tpl-caisson', () => void this.insertTemplate('caisson'));
@@ -1205,6 +1302,7 @@ export class Editor {
       }
       else if (key === 'j') { if (this.edgeMode) this.cancelEdgeJoin(); else this.startEdgeJoin(); }
       else if (e.key === 'Escape' && this.edgeMode) this.cancelEdgeJoin();
+      else if (e.key === 'Escape' && this.hinge) this.closeHinge();
       else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.deleteSelection(); }
       else if (key === 'g') this.setMode('translate');
       else if (key === 'r') this.setMode('rotate');

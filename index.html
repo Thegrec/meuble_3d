@@ -79,6 +79,18 @@
           <span class="sep"></span>
           <button id="btn-frame" title="Cadrer tout (F)">⤢ Cadrer tout</button>
         </div>
+        <div class="hinge-panel" id="hinge-panel" role="group" aria-label="Charnière" hidden>
+          <span class="hinge-title" id="hinge-title">Charnière</span>
+          <span class="hinge-hint">pivoter autour de l'arête jointe (en vert)</span>
+          <div class="hinge-row">
+            <button id="hinge-m90" title="Pivoter de 90° dans un sens">↶ −90°</button>
+            <button id="hinge-p90" title="Pivoter de 90° dans l'autre sens">↷ +90°</button>
+            <button id="hinge-180" title="Retourner de 180°">⟲ 180°</button>
+            <button id="hinge-zero" title="Revenir à la position de jonction">0°</button>
+            <label class="hinge-angle">Angle <input id="hinge-angle" type="text" inputmode="decimal" size="5" aria-label="Angle de la charnière en degrés" /> °</label>
+            <button id="hinge-done" title="Fermer le panneau (Échap)">Terminer</button>
+          </div>
+        </div>
         <div class="view-help" id="view-help">Clic gauche : tourner · Clic droit : déplacer · Molette : zoom</div>
       </main>
 
