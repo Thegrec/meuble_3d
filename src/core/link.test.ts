@@ -4,6 +4,7 @@ import {
   cleanupGroups, elementCount, expandToGroups, linkBoards, nudgeAxes, nudgeStep, regroupCopies, unlinkBoards,
 } from './link';
 import { History } from './history';
+import { caisson, DEFAULT_CAISSON, DEFAULT_TIROIR, tiroir } from './templates';
 import { normalizeBoard, parseProjectJson } from './projectFile';
 
 function boards(): Board[] {
@@ -127,5 +128,16 @@ describe('fichier projet', () => {
       materials: [],
     }));
     expect(parsed.boards.map((x) => x.groupId)).toEqual(['g', 'g', undefined, undefined]);
+  });
+});
+
+describe('gabarits liés', () => {
+  it('toutes les planches d\'un caisson ou d\'un tiroir forment un seul élément', () => {
+    for (const bs of [caisson(DEFAULT_CAISSON), tiroir(DEFAULT_TIROIR)]) {
+      expect(linkBoards(bs, bs.map((b) => b.id), 'g1')).toBe(bs.length);
+      expect(new Set(bs.map((b) => b.groupId))).toEqual(new Set(['g1']));
+      expect(elementCount(bs, bs.map((b) => b.id))).toBe(1);
+      expect(expandToGroups(bs, [bs[0].id])).toHaveLength(bs.length);
+    }
   });
 });

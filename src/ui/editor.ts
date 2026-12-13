@@ -606,7 +606,13 @@ export class Editor {
     const boards = await openTemplateDialog(kind);
     if (!boards) return;
     const label = kind === 'caisson' ? 'Caisson' : kind === 'etagere' ? 'Étagère' : 'Tiroir';
+    // Caisson et tiroir : toutes les planches sont liées (elles se déplacent ensemble).
+    const linked = kind === 'caisson' || kind === 'tiroir';
+    if (linked) linkBoards(boards, boards.map((b) => b.id), newId('g'));
     this.insertBoards(boards, label);
+    if (linked && boards.length > 1) {
+      this.status(`${label} inséré (${boards.length} planches liées ; Alt+clic pour en sélectionner une seule).`);
+    }
   }
 
   duplicateSelection(): void {
