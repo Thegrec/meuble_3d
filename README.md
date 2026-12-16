@@ -77,6 +77,8 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Meuble3D_*_amd64.AppImage
 
 ## Prise en main
 
+> 📘 **Tutoriel illustré pas à pas** : [docs/HOWTO.md](docs/HOWTO.md) — construction complète d'une table de chevet (rainures, trous, tenons, tiroir, quarts de rond, charnière, pieds, matériaux, liste de découpe).
+
 1. **Ajouter des planches** : bouton **＋ Planche**, ou un gabarit (**Caisson**, **Étagère**, **Tiroir**). Un dialogue demande les dimensions extérieures et l'épaisseur.
 2. **Sélectionner** une planche : clic dans la vue 3D ou dans la liste de gauche. **Maj+clic** ajoute une planche à la sélection ou l'en retire.
 3. **Déplacer / pivoter** : faites glisser les poignées du gizmo (outils **Déplacer** `G` et **Pivoter** `R`), ou saisissez les valeurs dans l'onglet **Propriétés** (dimensions, position, rotation en mm et en degrés).

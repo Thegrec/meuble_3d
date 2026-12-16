@@ -7,6 +7,9 @@ import type { Board, LibraryMaterial, Vec3 } from '../core/model';
 import { AXIS_NAMES, isCylinder, normalizeTaper, round, TAPER_MIN, thickness, thicknessAxis } from '../core/model';
 import { h, parseNumber } from './dom';
 import { MaterialSection } from './materialSection';
+import { acceptedHoles, describeProfiles, holeFits } from '../core/profile';
+import { describeGroove, grooveCrossAxis, grooveFits, type BoardGroove } from '../core/grooves';
+import { describeHole, holeFaceName, holePlaneAxes, isThrough, normalizeHoles, type BoardHole } from '../core/holes';
 
 export type BoardPatch = Partial<Omit<Board, 'id'>>;
 
@@ -17,6 +20,12 @@ export interface PropertiesHandlers {
   error(message: string): void;
   /** Matériaux de la bibliothèque (pour la section Matériau). */
   materials(): LibraryMaterial[];
+  /** Ouvre le mode « Profil d'arête » (choix des arêtes dans la vue). */
+  profileEdges(): void;
+  /** Ouvre le mode « Percer » (clic sur une face). */
+  drill(): void;
+  /** Ouvre le mode « Rainurer » (clic sur une face). */
+  groove(): void;
 }
 
 type VecField = 'size' | 'position' | 'rotation';
@@ -27,6 +36,12 @@ export class PropertiesPanel {
   private inputs = new Map<string, HTMLInputElement>();
   private thickEl: HTMLElement | null = null;
   private builtCylinder = false;
+  private profileInfo: HTMLElement | null = null;
+  private profileClear: HTMLButtonElement | null = null;
+  private holesBox: HTMLElement | null = null;
+  private holesSig = '';
+  private groovesBox: HTMLElement | null = null;
+  private groovesSig = '';
   private readonly material: MaterialSection;
 
   constructor(private readonly root: HTMLElement, private readonly handlers: PropertiesHandlers) {
@@ -123,12 +138,187 @@ export class PropertiesPanel {
         this.thickEl,
         vecSet('Position (centre)', 'position', ['X', 'Y', 'Z'], 'mm'),
         vecSet('Rotation', 'rotation', ['X', 'Y', 'Z'], '°'),
+        ...(cyl ? [] : [this.buildProfiles(), this.buildHoles(), this.buildGrooves()]),
         this.material.build(),
       ),
     );
   }
 
+  /** Section « Arêtes » : résumé des profils, accès au mode de choix, retrait de tous les profils. */
+  private buildProfiles(): HTMLElement {
+    this.profileInfo = h('p', { className: 'info' });
+    const pick = h('button', { type: 'button', title: 'Choisir dans la vue les arêtes à arrondir ou chanfreiner (P)' }, 'Profiler les arêtes…');
+    pick.addEventListener('click', () => this.handlers.profileEdges());
+    const clear = h('button', { type: 'button' }, 'Tout retirer');
+    clear.addEventListener('click', () => { if (this.boardId) this.handlers.apply(this.boardId, { profiles: [] }); });
+    this.profileClear = clear;
+    return h('fieldset', {}, h('legend', {}, 'Arêtes'), this.profileInfo, h('div', { className: 'button-row' }, pick, clear));
+  }
+
+  /** Section « Trous » : un bloc par trou (position, taille, profondeur, suppression). */
+  private buildHoles(): HTMLElement {
+    this.holesBox = h('div', {});
+    this.holesSig = '';
+    const add = h('button', { type: 'button', title: 'Cliquer ensuite sur une face pour y percer un trou (T)' }, 'Percer un trou…');
+    add.addEventListener('click', () => this.handlers.drill());
+    return h('fieldset', {}, h('legend', {}, 'Trous'), this.holesBox, h('div', { className: 'button-row' }, add));
+  }
+
+  private renderHoles(b: Board): void {
+    const box = this.holesBox;
+    if (!box) return;
+    const sig = JSON.stringify(b.holes ?? []) + b.size.join(',') + JSON.stringify(b.profiles ?? []);
+    if (sig === this.holesSig || box.contains(document.activeElement)) return;
+    this.holesSig = sig;
+    const holes = b.holes ?? [];
+    if (holes.length === 0) {
+      box.replaceChildren(h('p', { className: 'info' }, 'Aucun trou.'));
+      return;
+    }
+    const ok = new Set(acceptedHoles(b.size, b.profiles, holes).map((x) => JSON.stringify(x)));
+    box.replaceChildren(...holes.map((hole, i) => this.holeBlock(b, hole, i, ok.has(JSON.stringify(normalizeHoles([hole], b.size)[0])))));
+  }
+
+  private holeBlock(b: Board, hole: BoardHole, index: number, fits: boolean): HTMLElement {
+    const [o1, o2] = holePlaneAxes(hole.axis);
+    const del = h('button', { type: 'button', title: 'Supprimer ce trou' }, '✕');
+    del.addEventListener('click', () => this.applyHoles(b, (b.holes ?? []).filter((_, i) => i !== index)));
+    const field = (label: string, value: string, title: string, commit: (v: number | null) => BoardHole | null, allowEmpty = false) => {
+      const input = h('input', { type: 'text', inputMode: 'decimal', title });
+      input.value = value;
+      input.placeholder = allowEmpty ? 'traversant' : '';
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+        e.stopPropagation();
+      });
+      input.addEventListener('change', () => {
+        const t = input.value.trim();
+        const v = parseNumber(t);
+        const empty = t === '' || (allowEmpty && v === 0);
+        if ((!empty && !Number.isFinite(v)) || (empty && !allowEmpty)) {
+          this.handlers.error('Valeur invalide : saisissez un nombre en mm.');
+          input.value = value;
+          return;
+        }
+        const next = commit(empty ? null : v);
+        if (!next) { input.value = value; return; }
+        const list = (b.holes ?? []).map((x, i) => (i === index ? next : x));
+        const others = list.filter((_, i) => i !== index);
+        if (!holeFits(b.size, b.profiles, next, others)) {
+          this.handlers.error('Le trou ne tient pas : il dépasse de la face (ou d\'un profil d\'arête) ou touche un autre trou.');
+          input.value = value;
+          return;
+        }
+        this.applyHoles(b, list);
+      });
+      return h('div', { className: 'row' }, h('label', { title }, label), input, h('span', { className: 'unit' }, 'mm'));
+    };
+    const n = (x: number) => String(round(x, 2));
+    const positive = (v: number | null) => v !== null && v > 0;
+    const rows = [
+      field(`Centre ${AXIS_NAMES[o1]}`, n(hole.center[0]), `Distance du centre au bord ${AXIS_NAMES[o1]} minimum`, (v) => ({ ...hole, center: [v!, hole.center[1]] })),
+      field(`Centre ${AXIS_NAMES[o2]}`, n(hole.center[1]), `Distance du centre au bord ${AXIS_NAMES[o2]} minimum`, (v) => ({ ...hole, center: [hole.center[0], v!] })),
+    ];
+    if (hole.shape === 'round') {
+      rows.push(field('Ø', n(hole.size[0]), 'Diamètre', (v) => (positive(v) ? { ...hole, size: [v!, v!] } : this.bad())));
+    } else {
+      rows.push(field(`Côté ${AXIS_NAMES[o1]}`, n(hole.size[0]), `Côté le long de ${AXIS_NAMES[o1]}`, (v) => (positive(v) ? { ...hole, size: [v!, hole.size[1]] } : this.bad())));
+      rows.push(field(`Côté ${AXIS_NAMES[o2]}`, n(hole.size[1]), `Côté le long de ${AXIS_NAMES[o2]}`, (v) => (positive(v) ? { ...hole, size: [hole.size[0], v!] } : this.bad())));
+    }
+    rows.push(field('Profond.', isThrough(hole, b.size) ? '' : n(hole.depth!), 'Profondeur ; vide = traversant',
+      (v) => (v === null || v > 0 ? { ...hole, depth: v === null || v >= b.size[hole.axis] ? null : v } : this.bad()), true));
+    return h('div', { className: 'hole' },
+      h('div', { className: 'hole-head' }, h('span', {}, `${index + 1}. ${describeHole(hole)} (${holeFaceName(hole)})`), del),
+      ...(fits ? [] : [h('p', { className: 'info' }, '⚠ Ne tient plus dans la planche (dimensions ou profils modifiés) : ignoré.')]),
+      ...rows);
+  }
+
+  /** Section « Rainures » : un bloc par rainure (centre, largeur, profondeur, suppression). */
+  private buildGrooves(): HTMLElement {
+    this.groovesBox = h('div', {});
+    this.groovesSig = '';
+    const add = h('button', { type: 'button', title: 'Cliquer ensuite sur une face, près du bord auquel la rainure sera parallèle (U)' }, 'Rainurer…');
+    add.addEventListener('click', () => this.handlers.groove());
+    return h('fieldset', {}, h('legend', {}, 'Rainures'), this.groovesBox, h('div', { className: 'button-row' }, add));
+  }
+
+  private renderGrooves(b: Board): void {
+    const box = this.groovesBox;
+    if (!box) return;
+    const sig = JSON.stringify(b.grooves ?? []) + b.size.join(',');
+    if (sig === this.groovesSig || box.contains(document.activeElement)) return;
+    this.groovesSig = sig;
+    const list = b.grooves ?? [];
+    if (list.length === 0) {
+      box.replaceChildren(h('p', { className: 'info' }, 'Aucune rainure.'));
+      return;
+    }
+    box.replaceChildren(...list.map((g, i) => this.grooveBlock(b, g, i)));
+  }
+
+  private grooveBlock(b: Board, g: BoardGroove, index: number): HTMLElement {
+    const c = grooveCrossAxis(g);
+    const del = h('button', { type: 'button', title: 'Supprimer cette rainure' }, '✕');
+    del.addEventListener('click', () => this.applyGrooves(b, (b.grooves ?? []).filter((_, i) => i !== index)));
+    const field = (label: string, value: number, title: string, make: (v: number) => BoardGroove) => {
+      const input = h('input', { type: 'text', inputMode: 'decimal', title });
+      input.value = String(round(value, 2));
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') input.blur();
+        e.stopPropagation();
+      });
+      input.addEventListener('change', () => {
+        const v = parseNumber(input.value);
+        if (!Number.isFinite(v) || v <= 0) {
+          this.handlers.error('Valeur invalide : saisissez un nombre positif en mm.');
+          input.value = String(round(value, 2));
+          return;
+        }
+        const next = make(v);
+        if (!grooveFits(b.size, next)) {
+          this.handlers.error(next.depth >= b.size[next.axis]
+            ? 'Rainure trop profonde : elle traverserait la planche.'
+            : 'La rainure sortirait de la face : réduisez la largeur ou rapprochez-la du centre.');
+          input.value = String(round(value, 2));
+          return;
+        }
+        this.applyGrooves(b, (b.grooves ?? []).map((x, i) => (i === index ? next : x)));
+      });
+      return h('div', { className: 'row' }, h('label', { title }, label), input, h('span', { className: 'unit' }, 'mm'));
+    };
+    const fits = grooveFits(b.size, g);
+    return h('div', { className: 'hole' },
+      h('div', { className: 'hole-head' }, h('span', {}, `${index + 1}. ${describeGroove(g)} (face ${g.side > 0 ? '+' : '−'}${AXIS_NAMES[g.axis]})`), del),
+      ...(fits ? [] : [h('p', { className: 'info' }, '⚠ Ne tient plus dans la planche (dimensions modifiées) : ignorée.')]),
+      field(`Centre ${AXIS_NAMES[c]}`, g.center, `Distance du milieu de la rainure au bord ${AXIS_NAMES[c]} minimum`, (v) => ({ ...g, center: v })),
+      field('Largeur', g.width, `Largeur de la rainure (le long de ${AXIS_NAMES[c]})`, (v) => ({ ...g, width: v })),
+      field('Profond.', g.depth, `Profondeur (le long de ${AXIS_NAMES[g.axis]})`, (v) => ({ ...g, depth: v })),
+    );
+  }
+
+  private applyGrooves(b: Board, list: BoardGroove[]): void {
+    this.groovesSig = '';
+    this.handlers.apply(b.id, { grooves: list });
+  }
+
+  private bad(): null {
+    this.handlers.error('Valeur invalide : saisissez un nombre positif en mm.');
+    return null;
+  }
+
+  private applyHoles(b: Board, list: BoardHole[]): void {
+    this.holesSig = '';
+    this.handlers.apply(b.id, { holes: list });
+  }
+
   private fill(b: Board): void {
+    this.renderHoles(b);
+    this.renderGrooves(b);
+    if (this.profileInfo) {
+      const text = describeProfiles(b.profiles);
+      this.profileInfo.textContent = text.charAt(0).toUpperCase() + text.slice(1) + '.';
+    }
+    if (this.profileClear) this.profileClear.disabled = !b.profiles?.length;
     const set = (key: string, v: string) => {
       const input = this.inputs.get(key);
       if (input && document.activeElement !== input) input.value = v;

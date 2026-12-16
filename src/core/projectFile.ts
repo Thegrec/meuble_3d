@@ -13,6 +13,9 @@ import {
 } from './model';
 import { normalizeMaterial } from './library';
 import { cleanupGroups } from './link';
+import { normalizeProfiles } from './profile';
+import { normalizeHoles } from './holes';
+import { normalizeGrooves } from './grooves';
 
 export const PROJECT_FORMAT = 'meuble3d';
 export const PROJECT_VERSION = 1;
@@ -241,6 +244,15 @@ export function normalizeBoard(raw: unknown, usedIds: Set<string>, names: string
   }
   // Groupe de planches liées (les groupes d'une seule planche sont retirés par parseProjectJson).
   if (typeof raw.groupId === 'string' && raw.groupId.trim() && raw.groupId.length <= 128) board.groupId = raw.groupId.trim();
+  // Profils d'arêtes (pavés seulement) : entrées invalides ignorées, tailles bornées à la planche.
+  if (board.shape !== 'cylinder') {
+    const profiles = normalizeProfiles(raw.profiles, board.size);
+    if (profiles.length) board.profiles = profiles;
+    const holes = normalizeHoles(raw.holes, board.size);
+    if (holes.length) board.holes = holes;
+    const grooves = normalizeGrooves(raw.grooves);
+    if (grooves.length) board.grooves = grooves;
+  }
   return board;
 }
 

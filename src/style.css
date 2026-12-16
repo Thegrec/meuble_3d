@@ -111,6 +111,10 @@ input:focus { outline: none; border-color: var(--accent); }
 .hinge-row { display: flex; gap: 4px; align-items: center; flex-wrap: wrap; justify-content: center; }
 .hinge-angle { color: var(--muted); display: flex; align-items: center; gap: 4px; margin: 0 4px; }
 .hinge-angle input { width: 56px; text-align: right; }
+.props .hole { border-top: 1px solid var(--border); padding-top: 6px; margin-top: 6px; }
+.props .hole-head { display: flex; justify-content: space-between; align-items: center; gap: 6px; }
+.props .hole-head button { padding: 0 6px; }
+.props .button-row { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 6px; }
 .view-buttons .sep { width: 1px; height: 18px; background: var(--border); margin: 0 4px; }
 .view-help {
   position: absolute; bottom: 8px; left: 10px; color: var(--muted); font-size: 11px;

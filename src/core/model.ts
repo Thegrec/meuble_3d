@@ -3,6 +3,9 @@
  * Unité : millimètre. Y vers le haut. Rotations en degrés (ordre d'Euler XYZ).
  */
 
+import type { EdgeProfile } from './profile';
+import type { BoardHole } from './holes';
+import type { BoardGroove } from './grooves';
 export type Vec3 = [number, number, number];
 export type Axis = 0 | 1 | 2;
 
@@ -32,6 +35,12 @@ export interface Board {
   taper?: number;
   /** Planches liées : même identifiant de groupe (absent = planche seule). Voir src/core/link.ts. */
   groupId?: string;
+  /** Profils d'arêtes (quart de rond, chanfrein 45°), pavés seulement. Voir src/core/profile.ts. */
+  profiles?: EdgeProfile[];
+  /** Trous (ronds ou carrés, traversants ou borgnes), pavés seulement. Voir src/core/holes.ts. */
+  holes?: BoardHole[];
+  /** Rainures (entailles d'un bout à l'autre d'une face), pavés seulement. Voir src/core/grooves.ts. */
+  grooves?: BoardGroove[];
 }
 
 export type BoardShape = 'box' | 'cylinder';
@@ -136,6 +145,9 @@ export function cloneBoard(b: Board): Board {
     position: [...b.position] as Vec3,
     rotation: [...b.rotation] as Vec3,
     texOffset: [...b.texOffset] as [number, number],
+    ...(b.profiles ? { profiles: b.profiles.map((p) => ({ ...p })) } : {}),
+    ...(b.grooves ? { grooves: b.grooves.map((g) => ({ ...g })) } : {}),
+    ...(b.holes ? { holes: b.holes.map((h) => ({ ...h, center: [...h.center] as [number, number], size: [...h.size] as [number, number] })) } : {}),
   };
 }
 

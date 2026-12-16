@@ -17,6 +17,12 @@ import { BoardMeshes } from '../scene/boardMeshes';
 import { MaterialResolver } from '../scene/materials';
 import { Gizmo, type GizmoMode } from '../scene/gizmo';
 import { EdgeHighlight } from '../scene/edgeHighlight';
+import { describeGroove, grooveAt, grooveFits, normalizeGrooves, type BoardGroove } from '../core/grooves';
+import { describeHole, holeFaceName, holePlaneAxes, normalizeHoles, type BoardHole, type HoleShape } from '../core/holes';
+import {
+  acceptedHoles, holeFits,
+  describeProfiles, maxProfileSize, normalizeProfiles, profileLabel, rabbetAxes, setProfile, type EdgeProfileType,
+} from '../core/profile';
 import {
   boardEdges, edgeJoinDelta, normalizeAngle, pointSegmentDistance2D, rotateAboutLine, type Edge,
 } from '../core/edges';
@@ -71,6 +77,8 @@ const VIEW_HELP: Record<ViewName, string> = {
 function errorText(e: unknown): string {
   return e instanceof Error ? e.message : String(e);
 }
+
+const AXIS_LABEL = ['X', 'Y', 'Z'] as const;
 
 const PROJECT_FILTERS = [{ name: 'Projet Meuble3D', extensions: [PROJECT_EXTENSION] }];
 /** Taille maximale d'un fichier .meuble3d lu (contenu ≤ ZIP_LIMITS.maxTotalBytes, plus une marge). */
@@ -133,6 +141,22 @@ export class Editor {
   private edgeHover: EdgeRef | null = null;
   private readonly edgeHighlight: EdgeHighlight;
   private hinge: Hinge | null = null;
+  /** Mode « Profil d'arête » : clic sur une arête = quart de rond / chanfrein (ou retrait). */
+  private profileMode = false;
+  private profileType: EdgeProfileType | null = 'round';
+  private profileSize = 6;
+  /** Feuillure : largeur de l'entaille (longueur du tenon), en mm. */
+  private profileWidth = 30;
+  /** Mode « Percer » : clic sur une face = trou perpendiculaire à cette face. */
+  private drillMode = false;
+  private drillShape: HoleShape = 'round';
+  private drillSize = 35;
+  /** Profondeur en mm ; null = traversant. */
+  private drillDepth: number | null = null;
+  /** Mode « Rainurer » : clic sur une face = rainure parallèle au bord le plus proche. */
+  private grooveMode = false;
+  private grooveWidth = 8;
+  private grooveDepth = 10;
 
   constructor() {
     this.history = new History(this.project);
@@ -160,6 +184,9 @@ export class Editor {
       apply: (id, patch) => this.updateBoard(id, patch),
       error: (msg) => this.status(msg, true),
       materials: () => this.library.materials,
+      profileEdges: () => this.startProfile(),
+      drill: () => this.startDrill(),
+      groove: () => this.startGroove(),
     });
     this.libraryPanel = new LibraryPanel($('library'), this.library, {
       importFiles: () => void this.importMaterials(false),
@@ -225,8 +252,15 @@ export class Editor {
     this.props.render(this.selectedBoards());
     this.libraryPanel.render();
     // Mode Joindre : pas de gizmo (il intercepterait les clics sur les arêtes).
-    this.gizmo.attach(this.edgeMode ? [] : this.selectedBoards());
-    if (this.edgeMode) {
+    this.gizmo.attach(this.edgeMode || this.profileMode || this.drillMode || this.grooveMode ? [] : this.selectedBoards());
+    if (this.drillMode || this.grooveMode) {
+      this.hinge = null;
+      this.edgeHighlight.clear();
+    } else if (this.profileMode) {
+      this.hinge = null;
+      this.edgeHighlight.set('picked', null);
+      this.edgeHighlight.set('hover', this.edgeOf(this.edgeHover));
+    } else if (this.edgeMode) {
       // Annuler/rétablir pendant le choix : l'arête choisie suit sa planche (ou disparaît avec elle).
       if (this.edgeFirst && !this.project.boards.some((b) => b.id === this.edgeFirst!.boardId)) this.edgeFirst = null;
       this.edgeHighlight.set('picked', this.edgeOf(this.edgeFirst));
@@ -240,6 +274,9 @@ export class Editor {
       this.edgeHighlight.set('hover', null);
     }
     this.renderHinge();
+    this.renderProfilePanel();
+    this.renderDrillPanel();
+    this.renderGroovePanel();
     const box = this.contentBox();
     if (box) this.viewer.fitShadow(box);
     ($('btn-undo') as HTMLButtonElement).disabled = !this.history.canUndo;
@@ -344,6 +381,9 @@ export class Editor {
       this.status('Joindre : il faut au moins deux planches.', true);
       return;
     }
+    this.stopProfile(false);
+    this.stopDrill(false);
+    this.stopGroove(false);
     this.edgeMode = true;
     this.hinge = null;
     this.edgeFirst = null;
@@ -463,6 +503,247 @@ export class Editor {
     this.status(`${moved > 0
       ? `« ${movingName} » déplacée de ${String(round(moved, 1)).replace('.', ',')} mm : arêtes collées à « ${fixedName} », pièces liées.`
       : `Arêtes déjà collées : « ${movingName} » et « ${fixedName} » liées.`} Panneau « Charnière » : faites-la pivoter autour de l'arête.`);
+  }
+
+  // ------------------------------------------------------------------ profils d'arêtes
+
+  /** Mode « Profil d'arête » : chaque clic sur une arête lui applique le profil choisi dans le panneau. */
+  startProfile(): void {
+    if (this.project.boards.length === 0) {
+      this.status('Profil d\'arête : ajoutez d\'abord une planche.', true);
+      return;
+    }
+    this.cancelEdgeJoin(false);
+    this.stopDrill(false);
+    this.stopGroove(false);
+    this.hinge = null;
+    this.profileMode = true;
+    this.edgeHover = null;
+    this.edgeHighlight.clear();
+    $('btn-profile').classList.add('active');
+    this.viewer.canvas.classList.add('edge-mode');
+    this.refresh();
+    this.status('Profil d\'arête : choisissez le profil et sa taille, puis cliquez sur les arêtes (Échap pour terminer).');
+  }
+
+  stopProfile(message = true): void {
+    if (!this.profileMode) return;
+    this.profileMode = false;
+    this.edgeHover = null;
+    this.edgeHighlight.clear();
+    $('btn-profile').classList.remove('active');
+    this.viewer.canvas.classList.remove('edge-mode');
+    this.viewer.canvas.style.cursor = '';
+    this.refresh();
+    if (message) this.status('Profil d\'arête terminé.');
+  }
+
+  private profileClick(clientX: number, clientY: number): void {
+    const ref = this.edgeAt(clientX, clientY);
+    if (!ref) {
+      this.status('Aucune arête ici : visez une arête (elle s\'allume en jaune au survol).', true);
+      return;
+    }
+    const b = this.project.boards.find((x) => x.id === ref.boardId);
+    if (!b) return;
+    if (isCylinder(b)) {
+      this.status('Les profils d\'arête ne s\'appliquent qu\'aux planches (pas aux pieds cylindriques).', true);
+      return;
+    }
+    const current = b.profiles?.find((p) => p.edge === ref.index);
+    const type = this.profileType;
+    let size: number;
+    let width: number | undefined;
+    if (type === 'rabbet') {
+      const { depthAxis, widthAxis } = rabbetAxes(b.size, ref.index);
+      size = Math.min(this.profileSize, b.size[depthAxis]);
+      width = Math.min(this.profileWidth, b.size[widthAxis]);
+    } else {
+      size = Math.min(this.profileSize, maxProfileSize(b.size, ref.index));
+    }
+    const reduced = size < this.profileSize || (width !== undefined && width < this.profileWidth);
+    // Même profil déjà posé sur cette arête : le clic le retire.
+    const same = current && current.type === type && Math.abs(current.size - size) < 1e-6
+      && (type !== 'rabbet' || Math.abs((current.width ?? 0) - (width ?? 0)) < 1e-6);
+    const remove = type === null || !!same;
+    const list = setProfile(b.profiles, ref.index, remove ? null : type, size, width);
+    if (list.length) b.profiles = list;
+    else delete b.profiles;
+    this.commit();
+    if (remove) {
+      this.status(current ? `Profil retiré de l'arête de « ${b.name} ».` : `Cette arête de « ${b.name} » n'a pas de profil.`, !current);
+    } else {
+      const label = profileLabel({ type: type!, size: round(size, 2), width: width === undefined ? undefined : round(width, 2) });
+      this.status(`${label.charAt(0).toUpperCase() + label.slice(1)} sur l'arête de « ${b.name} »`
+        + (reduced ? ` (réduit au maximum possible pour cette arête)` : '')
+        + ` — ${describeProfiles(b.profiles)}. Recliquez pour le retirer.`);
+    }
+  }
+
+  private renderProfilePanel(): void {
+    $('profile-panel').hidden = !this.profileMode;
+    if (!this.profileMode) return;
+    $('profile-round').classList.toggle('active', this.profileType === 'round');
+    $('profile-chamfer').classList.toggle('active', this.profileType === 'chamfer');
+    $('profile-rabbet').classList.toggle('active', this.profileType === 'rabbet');
+    $('profile-remove').classList.toggle('active', this.profileType === null);
+    const rabbet = this.profileType === 'rabbet';
+    $('profile-size-label').textContent = rabbet ? 'Profondeur' : 'Taille';
+    $('profile-width-field').hidden = !rabbet;
+    const input = $('profile-size') as HTMLInputElement;
+    input.disabled = this.profileType === null;
+    if (document.activeElement !== input) input.value = String(this.profileSize).replace('.', ',');
+    const width = $('profile-width') as HTMLInputElement;
+    if (document.activeElement !== width) width.value = String(this.profileWidth).replace('.', ',');
+  }
+
+  // ------------------------------------------------------------------ trous
+
+  /** Mode « Percer » : chaque clic sur une face de planche y perce un trou (réglages du panneau). */
+  startDrill(): void {
+    if (this.project.boards.length === 0) {
+      this.status('Percer : ajoutez d\'abord une planche.', true);
+      return;
+    }
+    this.cancelEdgeJoin(false);
+    this.stopProfile(false);
+    this.stopGroove(false);
+    this.hinge = null;
+    this.drillMode = true;
+    $('btn-drill').classList.add('active');
+    this.viewer.canvas.classList.add('edge-mode');
+    this.refresh();
+    this.status('Percer : choisissez la forme et la taille, puis cliquez sur une face de planche à l\'endroit du centre du trou (Échap pour terminer).');
+  }
+
+  stopDrill(message = true): void {
+    if (!this.drillMode) return;
+    this.drillMode = false;
+    $('btn-drill').classList.remove('active');
+    this.viewer.canvas.classList.remove('edge-mode');
+    this.refresh();
+    if (message) this.status('Perçage terminé.');
+  }
+
+  /** Planche sous le pointeur, avec le point et la normale touchés en coordonnées locales de la planche. */
+  private hitAt(clientX: number, clientY: number): { boardId: string; local: Vec3; normal: Vec3 } | null {
+    const rect = this.viewer.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.viewer.camera);
+    const hit = this.raycaster.intersectObjects(this.meshes.meshes(), false)[0];
+    const id = hit?.object.userData.boardId as string | undefined;
+    if (!hit || !id || !hit.face) return null;
+    const local = hit.object.worldToLocal(hit.point.clone());
+    const n = hit.face.normal;
+    return { boardId: id, local: [local.x, local.y, local.z], normal: [n.x, n.y, n.z] };
+  }
+
+  private drillClick(clientX: number, clientY: number): void {
+    const hit = this.hitAt(clientX, clientY);
+    if (!hit) { this.status('Cliquez sur une face de planche, à l\'endroit du centre du trou.', true); return; }
+    const b = this.project.boards.find((x) => x.id === hit.boardId);
+    if (!b) return;
+    if (isCylinder(b)) { this.status('On ne peut pas percer un pied cylindrique.', true); return; }
+    const n = hit.normal;
+    const axis = ([0, 1, 2] as const).reduce((best, a) => (Math.abs(n[a]) > Math.abs(n[best]) ? a : best), 0 as 0 | 1 | 2);
+    const [o1, o2] = holePlaneAxes(axis);
+    const raw: BoardHole = {
+      shape: this.drillShape,
+      axis,
+      side: n[axis] >= 0 ? 1 : -1,
+      center: [round(hit.local[o1] + b.size[o1] / 2, 1), round(hit.local[o2] + b.size[o2] / 2, 1)],
+      size: [this.drillSize, this.drillSize],
+      depth: this.drillDepth,
+    };
+    const hole = normalizeHoles([raw], b.size)[0];
+    if (!hole) return;
+    if (!holeFits(b.size, b.profiles, hole, acceptedHoles(b.size, b.profiles, b.holes))) {
+      this.status('Le trou ne tient pas ici : il dépasse de la face (ou d\'un profil d\'arête) ou touche un autre trou.', true);
+      return;
+    }
+    b.holes = [...(b.holes ?? []), hole];
+    this.selection = [b.id];
+    this.commit();
+    const at = `${String(hole.center[0]).replace('.', ',')} mm en ${AXIS_LABEL[o1]} et ${String(hole.center[1]).replace('.', ',')} mm en ${AXIS_LABEL[o2]}`;
+    this.status(`Trou ${describeHole(hole)} percé dans « ${b.name} » (${holeFaceName(hole)}, centre à ${at} du bord). Ajustez-le dans Propriétés › Trous.`);
+  }
+
+  // ------------------------------------------------------------------ rainures
+
+  /** Mode « Rainurer » : chaque clic sur une face y creuse une rainure (réglages du panneau). */
+  startGroove(): void {
+    if (this.project.boards.length === 0) {
+      this.status('Rainurer : ajoutez d\'abord une planche.', true);
+      return;
+    }
+    this.cancelEdgeJoin(false);
+    this.stopProfile(false);
+    this.stopDrill(false);
+    this.hinge = null;
+    this.grooveMode = true;
+    $('btn-groove').classList.add('active');
+    this.viewer.canvas.classList.add('edge-mode');
+    this.refresh();
+    this.status('Rainurer : réglez largeur et profondeur, puis cliquez sur une face, près du bord auquel la rainure doit être parallèle (Échap pour terminer).');
+  }
+
+  stopGroove(message = true): void {
+    if (!this.grooveMode) return;
+    this.grooveMode = false;
+    $('btn-groove').classList.remove('active');
+    this.viewer.canvas.classList.remove('edge-mode');
+    this.refresh();
+    if (message) this.status('Rainurage terminé.');
+  }
+
+  private grooveClick(clientX: number, clientY: number): void {
+    const hit = this.hitAt(clientX, clientY);
+    if (!hit) { this.status('Cliquez sur une face de planche, à l\'endroit de la rainure.', true); return; }
+    const b = this.project.boards.find((x) => x.id === hit.boardId);
+    if (!b) return;
+    if (isCylinder(b)) { this.status('On ne peut pas rainurer un pied cylindrique.', true); return; }
+    const n = hit.normal;
+    const axis = ([0, 1, 2] as const).reduce((best, a) => (Math.abs(n[a]) > Math.abs(n[best]) ? a : best), 0 as 0 | 1 | 2);
+    const g: BoardGroove = grooveAt(b.size, axis, n[axis] >= 0 ? 1 : -1, hit.local, this.grooveWidth, this.grooveDepth);
+    if (!grooveFits(b.size, g)) {
+      this.status(g.depth >= b.size[axis]
+        ? 'Rainure trop profonde : elle traverserait la planche (réduisez la profondeur).'
+        : 'Rainure trop large pour cette face.', true);
+      return;
+    }
+    b.grooves = [...(b.grooves ?? []), g];
+    this.selection = [b.id];
+    this.commit();
+    const cross = 3 - g.axis - g.dir;
+    this.status(`${describeGroove(g).replace(/^r/, 'R')} creusée dans « ${b.name} » (centre à ${String(g.center).replace('.', ',')} mm du bord ${AXIS_LABEL[cross]}). Ajustez-la dans Propriétés › Rainures.`);
+  }
+
+  private renderGroovePanel(): void {
+    $('groove-panel').hidden = !this.grooveMode;
+    if (!this.grooveMode) return;
+    const w = $('groove-width') as HTMLInputElement;
+    if (document.activeElement !== w) w.value = String(this.grooveWidth).replace('.', ',');
+    const d = $('groove-depth') as HTMLInputElement;
+    if (document.activeElement !== d) d.value = String(this.grooveDepth).replace('.', ',');
+  }
+
+  /** Échap dans un champ du panneau Percer : reprend la valeur en cours. */
+  private renderDrillPanelReset(input: HTMLInputElement): void {
+    input.value = input.id === 'drill-size'
+      ? String(this.drillSize).replace('.', ',')
+      : this.drillDepth === null ? '' : String(this.drillDepth).replace('.', ',');
+  }
+
+  private renderDrillPanel(): void {
+    $('drill-panel').hidden = !this.drillMode;
+    if (!this.drillMode) return;
+    $('drill-round').classList.toggle('active', this.drillShape === 'round');
+    $('drill-square').classList.toggle('active', this.drillShape === 'square');
+    $('drill-size-label').textContent = this.drillShape === 'round' ? 'Ø' : 'Côté';
+    const size = $('drill-size') as HTMLInputElement;
+    if (document.activeElement !== size) size.value = String(this.drillSize).replace('.', ',');
+    const depth = $('drill-depth') as HTMLInputElement;
+    if (document.activeElement !== depth) depth.value = this.drillDepth === null ? '' : String(this.drillDepth).replace('.', ',');
   }
 
   /**
@@ -670,12 +951,30 @@ export class Editor {
         if (patch.shape === 'cylinder') {
           b.shape = 'cylinder';
           b.taper = normalizeTaper(b.taper);
+          delete b.profiles;
+          delete b.holes;
+          delete b.grooves;
         } else {
           delete b.shape;
           delete b.taper;
         }
       }
       if (patch.taper !== undefined && isCylinder(b)) b.taper = normalizeTaper(patch.taper);
+      if (patch.grooves !== undefined) {
+        const list = normalizeGrooves(patch.grooves);
+        if (list.length) b.grooves = list;
+        else delete b.grooves;
+      }
+      if (patch.holes !== undefined) {
+        const list = normalizeHoles(patch.holes, b.size);
+        if (list.length) b.holes = list;
+        else delete b.holes;
+      }
+      if (patch.profiles !== undefined) {
+        const list = normalizeProfiles(patch.profiles);
+        if (list.length) b.profiles = list;
+        else delete b.profiles;
+      }
     }
     if (n > 0) this.commit();
     return n;
@@ -1159,6 +1458,72 @@ export class Editor {
     on('hinge-180', () => this.setHingeAngle(angleOf() + 180));
     on('hinge-zero', () => this.setHingeAngle(0));
     on('hinge-done', () => this.closeHinge());
+    on('btn-profile', () => (this.profileMode ? this.stopProfile() : this.startProfile()));
+    on('profile-round', () => { this.profileType = 'round'; this.renderProfilePanel(); });
+    on('profile-chamfer', () => { this.profileType = 'chamfer'; this.renderProfilePanel(); });
+    on('profile-rabbet', () => { this.profileType = 'rabbet'; this.renderProfilePanel(); });
+    on('profile-remove', () => { this.profileType = null; this.renderProfilePanel(); });
+    on('profile-done', () => this.stopProfile());
+    on('btn-drill', () => (this.drillMode ? this.stopDrill() : this.startDrill()));
+    on('drill-round', () => { this.drillShape = 'round'; this.renderDrillPanel(); });
+    on('drill-square', () => { this.drillShape = 'square'; this.renderDrillPanel(); });
+    on('drill-done', () => this.stopDrill());
+    on('btn-groove', () => (this.grooveMode ? this.stopGroove() : this.startGroove()));
+    on('groove-done', () => this.stopGroove());
+    for (const [id, label] of [['groove-width', 'Largeur'], ['groove-depth', 'Profondeur']] as const) {
+      const input = $(id) as HTMLInputElement;
+      const current = () => (id === 'groove-width' ? this.grooveWidth : this.grooveDepth);
+      input.addEventListener('change', () => {
+        const v = parseNumber(input.value);
+        if (Number.isFinite(v) && v > 0) {
+          if (id === 'groove-width') this.grooveWidth = round(v, 2);
+          else this.grooveDepth = round(v, 2);
+        } else this.status(`${label} invalide : saisissez un nombre positif en mm.`, true);
+        this.renderGroovePanel();
+      });
+      input.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') input.value = String(current()).replace('.', ','); input.blur(); }
+      });
+    }
+    const drillSize = $('drill-size') as HTMLInputElement;
+    const drillDepth = $('drill-depth') as HTMLInputElement;
+    drillSize.addEventListener('change', () => {
+      const v = parseNumber(drillSize.value);
+      if (Number.isFinite(v) && v > 0) this.drillSize = round(v, 2);
+      else this.status('Taille invalide : saisissez un nombre positif en mm.', true);
+      this.renderDrillPanel();
+    });
+    drillDepth.addEventListener('change', () => {
+      const t = drillDepth.value.trim();
+      const v = parseNumber(t);
+      if (t === '' || v === 0) this.drillDepth = null;
+      else if (Number.isFinite(v) && v > 0) this.drillDepth = round(v, 2);
+      else this.status('Profondeur invalide : un nombre positif en mm, ou vide pour un trou traversant.', true);
+      this.renderDrillPanel();
+    });
+    for (const input of [drillSize, drillDepth]) {
+      input.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') this.renderDrillPanelReset(input); input.blur(); } });
+    }
+    const sizeInput = $('profile-size') as HTMLInputElement;
+    sizeInput.addEventListener('change', () => {
+      const v = parseNumber(sizeInput.value);
+      if (Number.isFinite(v) && v > 0) this.profileSize = round(v, 2);
+      else this.status('Taille invalide : saisissez un nombre positif en mm.', true);
+      this.renderProfilePanel();
+    });
+    sizeInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') sizeInput.value = String(this.profileSize).replace('.', ','); sizeInput.blur(); }
+    });
+    const widthInput = $('profile-width') as HTMLInputElement;
+    widthInput.addEventListener('change', () => {
+      const v = parseNumber(widthInput.value);
+      if (Number.isFinite(v) && v > 0) this.profileWidth = round(v, 2);
+      else this.status('Largeur invalide : saisissez un nombre positif en mm.', true);
+      this.renderProfilePanel();
+    });
+    widthInput.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') widthInput.value = String(this.profileWidth).replace('.', ','); widthInput.blur(); }
+    });
     const hingeInput = $('hinge-angle') as HTMLInputElement;
     const applyHingeInput = () => {
       const v = parseNumber(hingeInput.value);
@@ -1236,10 +1601,10 @@ export class Editor {
       down = { x: e.clientX, y: e.clientY, onGizmo: this.gizmo.hovering };
     });
     canvas.addEventListener('pointermove', (e) => {
-      if (this.edgeMode && e.buttons === 0) this.edgeHoverAt(e.clientX, e.clientY);
+      if ((this.edgeMode || this.profileMode) && e.buttons === 0) this.edgeHoverAt(e.clientX, e.clientY);
     });
     canvas.addEventListener('pointerleave', () => {
-      if (this.edgeMode) { this.edgeHover = null; this.edgeHighlight.set('hover', null); }
+      if (this.edgeMode || this.profileMode) { this.edgeHover = null; this.edgeHighlight.set('hover', null); }
     });
     canvas.addEventListener('pointerup', (e) => {
       if (e.button !== 0 || !down) return;
@@ -1250,6 +1615,18 @@ export class Editor {
       // la poignée centrale recouvre le centre de la planche active, Maj+clic doit pouvoir la retirer.
       if (this.edgeMode) {
         if (moved <= 4) this.edgeClick(e.clientX, e.clientY);
+        return;
+      }
+      if (this.profileMode) {
+        if (moved <= 4) this.profileClick(e.clientX, e.clientY);
+        return;
+      }
+      if (this.drillMode) {
+        if (moved <= 4) this.drillClick(e.clientX, e.clientY);
+        return;
+      }
+      if (this.grooveMode) {
+        if (moved <= 4) this.grooveClick(e.clientX, e.clientY);
         return;
       }
       if (moved > 4 || (onGizmo && !e.shiftKey)) return;
@@ -1307,6 +1684,12 @@ export class Editor {
         if (this.nudge(e.key, e)) e.preventDefault();
       }
       else if (key === 'j') { if (this.edgeMode) this.cancelEdgeJoin(); else this.startEdgeJoin(); }
+      else if (key === 'p') { if (this.profileMode) this.stopProfile(); else this.startProfile(); }
+      else if (key === 't') { if (this.drillMode) this.stopDrill(); else this.startDrill(); }
+      else if (key === 'u') { if (this.grooveMode) this.stopGroove(); else this.startGroove(); }
+      else if (e.key === 'Escape' && this.grooveMode) this.stopGroove();
+      else if (e.key === 'Escape' && this.drillMode) this.stopDrill();
+      else if (e.key === 'Escape' && this.profileMode) this.stopProfile();
       else if (e.key === 'Escape' && this.edgeMode) this.cancelEdgeJoin();
       else if (e.key === 'Escape' && this.hinge) this.closeHinge();
       else if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); this.deleteSelection(); }

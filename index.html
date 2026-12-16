@@ -37,6 +37,9 @@
           <button id="btn-join" class="toggle" title="Joindre par les arêtes : cliquez l'arête de la pièce fixe, puis celle de la pièce à déplacer ; elles sont collées puis liées (J, Échap pour annuler)">Joindre</button>
           <button id="btn-link" title="Lier la sélection : les planches se déplacent ensemble (Ctrl+L)">🔗 Lier</button>
           <button id="btn-unlink" title="Délier les planches sélectionnées (Ctrl+Maj+L)">Délier</button>
+          <button id="btn-profile" class="toggle" title="Profil d'arête : quart de rond ou chanfrein à 45° sur les arêtes que vous cliquez (P, Échap pour terminer)">Profil d'arête</button>
+          <button id="btn-drill" class="toggle" title="Percer : trou rond ou carré, traversant ou borgne, au point cliqué sur une face (T, Échap pour terminer)">Percer</button>
+          <button id="btn-groove" class="toggle" title="Rainurer : rainure d'un bout à l'autre d'une face, parallèle au bord le plus proche du clic (U, Échap pour terminer)">Rainurer</button>
         </div>
         <div class="tool-group" aria-label="Gabarits">
           <span class="group-label">Gabarits</span>
@@ -89,6 +92,39 @@
             <button id="hinge-zero" title="Revenir à la position de jonction">0°</button>
             <label class="hinge-angle">Angle <input id="hinge-angle" type="text" inputmode="decimal" size="5" aria-label="Angle de la charnière en degrés" /> °</label>
             <button id="hinge-done" title="Fermer le panneau (Échap)">Terminer</button>
+          </div>
+        </div>
+        <div class="hinge-panel" id="profile-panel" role="group" aria-label="Profil d'arête" hidden>
+          <span class="hinge-title">Profil d'arête</span>
+          <span class="hinge-hint">cliquez sur une arête pour lui appliquer le profil ; recliquez pour le retirer</span>
+          <div class="hinge-row">
+            <button id="profile-round" class="toggle" title="Arrondi en quart de rond">◜ Quart de rond</button>
+            <button id="profile-chamfer" class="toggle" title="Chanfrein à 45° (avec la taille = épaisseur : coupe d'onglet)">◸ Chanfrein 45°</button>
+            <button id="profile-rabbet" class="toggle" title="Feuillure : entaille en angle droit le long de l'arête. Sur deux arêtes opposées du bout d'une planche : un tenon">⌐ Feuillure / tenon</button>
+            <button id="profile-remove" class="toggle" title="Retirer le profil des arêtes cliquées">✕ Retirer</button>
+            <label class="hinge-angle"><span id="profile-size-label">Taille</span> <input id="profile-size" type="text" inputmode="decimal" size="5" aria-label="Rayon, taille du chanfrein ou profondeur de la feuillure en mm" /> mm</label>
+            <label class="hinge-angle" id="profile-width-field" title="Largeur de l'entaille (longueur du tenon)" hidden>Largeur <input id="profile-width" type="text" inputmode="decimal" size="5" aria-label="Largeur de la feuillure en mm" /> mm</label>
+            <button id="profile-done" title="Terminer (Échap)">Terminer</button>
+          </div>
+        </div>
+        <div class="hinge-panel" id="drill-panel" role="group" aria-label="Percer" hidden>
+          <span class="hinge-title">Percer</span>
+          <span class="hinge-hint">cliquez sur une face de planche à l'endroit du centre du trou</span>
+          <div class="hinge-row">
+            <button id="drill-round" class="toggle" title="Trou rond">● Rond</button>
+            <button id="drill-square" class="toggle" title="Trou carré">■ Carré</button>
+            <label class="hinge-angle"><span id="drill-size-label">Ø</span> <input id="drill-size" type="text" inputmode="decimal" size="5" aria-label="Diamètre ou côté du trou en mm" /> mm</label>
+            <label class="hinge-angle" title="Vide = trou traversant">Profondeur <input id="drill-depth" type="text" inputmode="decimal" size="5" placeholder="traversant" aria-label="Profondeur en mm, vide pour un trou traversant" /> mm</label>
+            <button id="drill-done" title="Terminer (Échap)">Terminer</button>
+          </div>
+        </div>
+        <div class="hinge-panel" id="groove-panel" role="group" aria-label="Rainurer" hidden>
+          <span class="hinge-title">Rainurer</span>
+          <span class="hinge-hint">cliquez sur une face, près du bord auquel la rainure doit être parallèle ; elle est centrée sur le clic</span>
+          <div class="hinge-row">
+            <label class="hinge-angle">Largeur <input id="groove-width" type="text" inputmode="decimal" size="5" aria-label="Largeur de la rainure en mm" /> mm</label>
+            <label class="hinge-angle">Profondeur <input id="groove-depth" type="text" inputmode="decimal" size="5" aria-label="Profondeur de la rainure en mm" /> mm</label>
+            <button id="groove-done" title="Terminer (Échap)">Terminer</button>
           </div>
         </div>
         <div class="view-help" id="view-help">Clic gauche : tourner · Clic droit : déplacer · Molette : zoom</div>

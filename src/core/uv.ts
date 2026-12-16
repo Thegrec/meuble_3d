@@ -29,6 +29,8 @@ export interface BoxGeometryData {
   groups: BoxGroup[];
   /** Pour chaque face (ordre +X,-X,+Y,-Y,+Z,-Z) : axe porté par U et par V. */
   faceAxes: { u: Axis; v: Axis }[];
+  /** Traits des arêtes vives, déjà calculés (géométrie issue d'une soustraction) : [x1,y1,z1,x2,y2,z2, …]. */
+  lines?: number[];
 }
 
 export interface UvOptions {

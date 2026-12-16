@@ -8,6 +8,7 @@
 import * as THREE from 'three';
 import { isCylinder, normalizeTaper, type Board } from '../core/model';
 import { buildBoxGeometryData, buildCylinderGeometryData, type UvOptions } from '../core/uv';
+import { buildProfiledGeometryData } from '../core/profile';
 import type { MaterialResolver } from './materials';
 
 const DEG = Math.PI / 180;
@@ -29,27 +30,40 @@ export function effectiveUvOptions(b: Board, resolver: Pick<MaterialResolver, 'i
 
 /** Construit la BufferGeometry d'une planche à partir des données pures de uv.ts. */
 export function createBoardGeometry(b: Board, opts: UvOptions = { grain: b.grain, texScaleMm: b.texScaleMm ?? 1000, texOffset: b.texOffset }): THREE.BufferGeometry {
-  const data = isCylinder(b) ? buildCylinderGeometryData(b.size, normalizeTaper(b.taper), opts) : buildBoxGeometryData(b.size, opts);
+  const data = isCylinder(b)
+    ? buildCylinderGeometryData(b.size, normalizeTaper(b.taper), opts)
+    : b.profiles?.length || b.holes?.length || b.grooves?.length
+      ? buildProfiledGeometryData(b.size, b.profiles ?? [], opts, undefined, b.holes ?? [], b.grooves ?? [])
+      : buildBoxGeometryData(b.size, opts);
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.Float32BufferAttribute(data.positions, 3));
   g.setAttribute('normal', new THREE.Float32BufferAttribute(data.normals, 3));
   g.setAttribute('uv', new THREE.Float32BufferAttribute(data.uvs, 2));
   g.setIndex(data.indices);
   for (const gr of data.groups) g.addGroup(gr.start, gr.count, gr.materialIndex);
+  if (data.lines) g.userData.lines = data.lines;
   g.computeBoundingBox();
   g.computeBoundingSphere();
   return g;
 }
 
 /** Arêtes affichées : sur un cylindre, seulement le contour des bouts (pas les facettes). */
-function edgesOf(geometry: THREE.BufferGeometry, b: Board): THREE.EdgesGeometry {
-  return new THREE.EdgesGeometry(geometry, isCylinder(b) ? 30 : 1);
+function edgesOf(geometry: THREE.BufferGeometry, b: Board): THREE.BufferGeometry {
+  // Géométrie issue d'une soustraction (feuillure) : traits déjà calculés (jonctions en T du BSP).
+  const lines = geometry.userData.lines as number[] | undefined;
+  if (lines) {
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(lines, 3));
+    return g;
+  }
+  // Quart de rond : facettes à 7,5° l'une de l'autre, sans trait ; le chanfrein (45°) garde ses arêtes.
+  return new THREE.EdgesGeometry(geometry, isCylinder(b) ? 30 : b.profiles?.length || b.holes?.length ? 20 : 1);
 }
 
 /** Clé de géométrie : tout ce qui change les sommets ou les UV, échelles effectives comprises. */
 export function geometryKey(b: Board, o: UvOptions): string {
   return [
-    isCylinder(b) ? `cyl${normalizeTaper(b.taper)}` : 'box',
+    isCylinder(b) ? `cyl${normalizeTaper(b.taper)}` : `box${(b.profiles ?? []).map((p) => `${p.edge}${p.type}${p.size}x${p.width ?? ''}`).join(';')}${b.holes?.length ? JSON.stringify(b.holes) : ''}${b.grooves?.length ? JSON.stringify(b.grooves) : ''}`,
     b.size.join(','), o.grain, o.texScaleMm, o.textureGrain, o.edge?.texScaleMm, o.edge?.textureGrain, (o.texOffset ?? [0, 0]).join(','),
   ].join('|');
 }
