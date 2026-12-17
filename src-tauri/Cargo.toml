@@ -1,6 +1,6 @@
 [package]
 name = "meuble3d"
-version = "1.2.0"
+version = "1.3.0"
 description = "Meuble3D — modélisation 3D de meubles"
 authors = ["Meuble3D"]
 edition = "2021"

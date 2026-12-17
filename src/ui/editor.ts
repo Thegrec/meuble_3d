@@ -4,11 +4,11 @@
  */
 import * as THREE from 'three';
 import {
-  cloneBoard, createBoard, createProject, isCylinder, newId, nextBoardName, normalizeTaper, round, truncateText,
+  cloneBoard, createBoard, createProject, isCylinder, keepGrainAxis, newId, nextBoardName, normalizeTaper, round, truncateText,
   type Board, type Project, type Vec3,
 } from '../core/model';
 import { History } from '../core/history';
-import { boardAabb, DEFAULT_SNAP, unionAabb, type SnapOptions } from '../core/snap';
+import { boardAabb, computeSnap, DEFAULT_SNAP, unionAabb, type SnapOptions } from '../core/snap';
 import {
   cleanupGroups, elementCount, expandToGroups, linkBoards, nudgeAxes, nudgeStep, regroupCopies, unlinkBoards,
 } from '../core/link';
@@ -17,6 +17,8 @@ import { BoardMeshes } from '../scene/boardMeshes';
 import { MaterialResolver } from '../scene/materials';
 import { Gizmo, type GizmoMode } from '../scene/gizmo';
 import { EdgeHighlight } from '../scene/edgeHighlight';
+import { hardwareList, setDoorAngle } from '../core/doors';
+import { BISCUITS, DEFAULT_JOINT_OPTIONS, planJoinery, type JointKind, type JointOptions } from '../core/joinery';
 import { describeGroove, grooveAt, grooveFits, normalizeGrooves, type BoardGroove } from '../core/grooves';
 import { describeHole, holeFaceName, holePlaneAxes, normalizeHoles, type BoardHole, type HoleShape } from '../core/holes';
 import {
@@ -55,7 +57,7 @@ import { PropertiesPanel, type BoardPatch } from './properties';
 import { LibraryPanel, MATERIAL_DRAG_TYPE, type ApplySlot, type ApplyTarget } from './libraryPanel';
 import { openOnlineDialog } from './onlineDialog';
 import { choiceDialog, confirmDialog } from './confirmDialog';
-import { openTemplateDialog, type TemplateKind } from './templateDialog';
+import { openTemplateDialog, type TemplateContext, type TemplateKind } from './templateDialog';
 import { $, h, isTyping, parseNumber } from './dom';
 import {
   buildProjectJson, nameFromFileName, planMaterialMerge, projectFileName, projectFingerprint, referencedMaterialIds, remapBoards,
@@ -68,10 +70,10 @@ import { DropdownMenu } from './menu';
 import { cutListDialog, infoDialog, pngDialog, shortcutsDialog } from './exportDialogs';
 
 const VIEW_HELP: Record<ViewName, string> = {
-  orbit: 'Clic gauche : tourner · Clic droit : déplacer · Molette : zoom',
-  face: 'Vue de face — Clic droit : déplacer · Molette : zoom',
-  dessus: 'Vue de dessus — Clic droit : déplacer · Molette : zoom',
-  cote: 'Vue de côté — Clic droit : déplacer · Molette : zoom',
+  orbit: 'Clic gauche : tourner · Clic droit : déplacer · Molette : zoom · Clic molette sur une planche : la déplacer',
+  face: 'Vue de face — Clic droit : déplacer · Molette : zoom · Clic molette sur une planche : la déplacer',
+  dessus: 'Vue de dessus — Clic droit : déplacer · Molette : zoom · Clic molette sur une planche : la déplacer',
+  cote: 'Vue de côté — Clic droit : déplacer · Molette : zoom · Clic molette sur une planche : la déplacer',
 };
 
 function errorText(e: unknown): string {
@@ -155,6 +157,9 @@ export class Editor {
   private drillDepth: number | null = null;
   /** Mode « Rainurer » : clic sur une face = rainure parallèle au bord le plus proche. */
   private grooveMode = false;
+  /** Panneau « Assembler » ouvert (agit sur la sélection, sans mode de clic). */
+  private assembleOpen = false;
+  private jointOpts: JointOptions = { ...DEFAULT_JOINT_OPTIONS };
   private grooveWidth = 8;
   private grooveDepth = 10;
 
@@ -187,6 +192,7 @@ export class Editor {
       profileEdges: () => this.startProfile(),
       drill: () => this.startDrill(),
       groove: () => this.startGroove(),
+      doorAngle: (id, angle) => this.setDoorOpening(id, angle),
     });
     this.libraryPanel = new LibraryPanel($('library'), this.library, {
       importFiles: () => void this.importMaterials(false),
@@ -277,6 +283,7 @@ export class Editor {
     this.renderProfilePanel();
     this.renderDrillPanel();
     this.renderGroovePanel();
+    this.renderAssemblePanel();
     const box = this.contentBox();
     if (box) this.viewer.fitShadow(box);
     ($('btn-undo') as HTMLButtonElement).disabled = !this.history.canUndo;
@@ -339,7 +346,7 @@ export class Editor {
    * (Alt+clic) qui ne prend que la planche visée (pour la modifier seule).
    */
   select(id: string | null, additive = false, single = false): void {
-    if (this.gizmo.dragging) return;
+    if (this.gizmo.dragging || this.middleDragging) return;
     const group = (x: string) => (single ? [x] : expandToGroups(this.project.boards, [x]));
     if (id === null) {
       if (!additive) this.selection = [];
@@ -384,6 +391,7 @@ export class Editor {
     this.stopProfile(false);
     this.stopDrill(false);
     this.stopGroove(false);
+    this.closeAssemble();
     this.edgeMode = true;
     this.hinge = null;
     this.edgeFirst = null;
@@ -516,6 +524,7 @@ export class Editor {
     this.cancelEdgeJoin(false);
     this.stopDrill(false);
     this.stopGroove(false);
+    this.closeAssemble();
     this.hinge = null;
     this.profileMode = true;
     this.edgeHover = null;
@@ -608,6 +617,7 @@ export class Editor {
     this.cancelEdgeJoin(false);
     this.stopProfile(false);
     this.stopGroove(false);
+    this.closeAssemble();
     this.hinge = null;
     this.drillMode = true;
     $('btn-drill').classList.add('active');
@@ -668,6 +678,77 @@ export class Editor {
     this.status(`Trou ${describeHole(hole)} percé dans « ${b.name} » (${holeFaceName(hole)}, centre à ${at} du bord). Ajustez-le dans Propriétés › Trous.`);
   }
 
+  // ------------------------------------------------------------------ assemblages
+
+  /** Panneau « Assembler » : tourillons ou lamellos entre les planches sélectionnées qui se touchent. */
+  openAssemble(): void {
+    if (this.project.boards.length < 2) {
+      this.status('Assembler : il faut au moins deux planches qui se touchent.', true);
+      return;
+    }
+    this.cancelEdgeJoin(false);
+    this.stopProfile(false);
+    this.stopDrill(false);
+    this.stopGroove(false);
+    this.assembleOpen = true;
+    this.refresh();
+    this.status('Assembler : sélectionnez les planches (Maj+clic ; une seule = toutes ses jonctions), puis cliquez sur Tourillons ou Lamellos.');
+  }
+
+  closeAssemble(): void {
+    if (!this.assembleOpen) return;
+    this.assembleOpen = false;
+    this.refresh();
+  }
+
+  /** Perce les jonctions de la sélection (kind = null : retire les perçages d'assemblage). */
+  assemble(kind: JointKind | null): void {
+    if (this.selection.length === 0) {
+      this.status('Assembler : sélectionnez d\'abord les planches à assembler.', true);
+      return;
+    }
+    const res = planJoinery(this.project.boards, this.selection, kind, this.jointOpts);
+    for (const b of this.project.boards) {
+      const holes = res.holes.get(b.id);
+      if (!holes) continue;
+      if (holes.length) b.holes = holes;
+      else delete b.holes;
+    }
+    const skipped = res.skipped.length
+      ? ` Ignoré : ${res.skipped.slice(0, 2).join(' ; ')}${res.skipped.length > 2 ? ` (+${res.skipped.length - 2})` : ''}.`
+      : '';
+    if (res.holes.size === 0) {
+      this.status(kind === null
+        ? 'Aucun tourillon ni lamello sur les jonctions sélectionnées.'
+        : `Aucune jonction à assembler : les planches sélectionnées doivent se toucher face contre face.${skipped}`, true);
+      return;
+    }
+    this.commit();
+    if (kind === null) { this.status(`Assemblage retiré de ${res.joints} jonction(s).`); return; }
+    const what = kind === 'dowel'
+      ? `${res.pieces} tourillon(s) Ø${this.jointOpts.dowelDiameter} × ${this.jointOpts.dowelLength}`
+      : `${res.pieces} lamello(s) ${(BISCUITS[this.jointOpts.biscuit] ?? BISCUITS['20']).name}`;
+    this.status(`${what} sur ${res.joints} jonction(s) : perçages visibles dans Propriétés › Trous.${skipped}`, res.skipped.length > 0);
+  }
+
+  private renderAssemblePanel(): void {
+    $('btn-assemble').classList.toggle('active', this.assembleOpen);
+    $('assemble-panel').hidden = !this.assembleOpen;
+    if (!this.assembleOpen) return;
+    const d = $('assemble-dowel-d') as HTMLInputElement;
+    if (document.activeElement !== d) d.value = String(this.jointOpts.dowelDiameter).replace('.', ',');
+    const l = $('assemble-dowel-l') as HTMLInputElement;
+    if (document.activeElement !== l) l.value = String(this.jointOpts.dowelLength).replace('.', ',');
+    const sel = $('assemble-biscuit-size') as HTMLSelectElement;
+    if (sel.options.length === 0) for (const [key, b] of Object.entries(BISCUITS)) sel.append(h('option', { value: key }, b.name));
+    sel.value = this.jointOpts.biscuit;
+    const n = this.selection.length;
+    $('assemble-hint').textContent = n === 0
+      ? 'sélectionnez les planches à assembler (une seule : toutes ses jonctions) ; le nombre de perçages dépend de la longueur'
+      : `${n} planche(s) sélectionnée(s) : choisissez l'assemblage ; le nombre de perçages dépend de la longueur de chaque jonction`;
+    for (const id of ['assemble-dowel', 'assemble-biscuit', 'assemble-remove']) ($(id) as HTMLButtonElement).disabled = n === 0;
+  }
+
   // ------------------------------------------------------------------ rainures
 
   /** Mode « Rainurer » : chaque clic sur une face y creuse une rainure (réglages du panneau). */
@@ -679,6 +760,7 @@ export class Editor {
     this.cancelEdgeJoin(false);
     this.stopProfile(false);
     this.stopDrill(false);
+    this.closeAssemble();
     this.hinge = null;
     this.grooveMode = true;
     $('btn-groove').classList.add('active');
@@ -882,8 +964,51 @@ export class Editor {
     this.status(lift > 0 ? `4 pieds ajoutés ; meuble surélevé de ${Math.round(lift * 10) / 10} mm.` : '4 pieds ajoutés.');
   }
 
+  /**
+   * Porte(s) ou abattant ajustés sur le caisson sélectionné : embases percées dans le caisson,
+   * porte(s) et vérins liés au caisson (ils se déplacent avec lui). Une seule entrée d'historique.
+   */
+  async insertDoor(): Promise<void> {
+    const carcass = this.selectedBoards().filter((b) => !b.door && !b.hardware && !isCylinder(b));
+    if (carcass.length === 0) {
+      this.status('Porte : sélectionnez d\'abord le caisson (un clic sur l\'une de ses planches).', true);
+      return;
+    }
+    const box = unionAabb(carcass.map(boardAabb))!;
+    const ctx: TemplateContext = {
+      footprint: { minX: box.min[0], maxX: box.max[0], minZ: box.min[2], maxZ: box.max[2] },
+      bottomY: box.min[1],
+      carcass,
+      note: `Ajustée sur la sélection (${carcass.length} planche${carcass.length > 1 ? 's' : ''}, façade vers l'avant). En applique, la porte recouvre le caisson ; encastrée, elle se loge dans l'ouverture.`,
+    };
+    const boards = await openTemplateDialog('porte', ctx);
+    if (!boards || boards.length === 0) return;
+    for (const [id, holes] of ctx.patches ?? []) {
+      const b = this.project.boards.find((x) => x.id === id);
+      if (b) b.holes = holes;
+    }
+    this.project.boards.push(...boards);
+    linkBoards(this.project.boards, [...carcass.map((b) => b.id), ...boards.map((b) => b.id)], carcass.find((b) => b.groupId)?.groupId ?? newId('g'));
+    const doors = boards.filter((b) => b.door);
+    this.selection = doors.map((b) => b.id);
+    this.commit();
+    const hinges = doors.reduce((n, d) => n + (d.holes ?? []).length, 0);
+    const pistons = boards.length - doors.length;
+    this.status(`${doors.length > 1 ? `${doors.length} portes ajoutées` : `« ${doors[0].name} » ajouté${doors[0].door?.kind === 'flap' ? '' : 'e'}`} : ${hinges} charnière(s)${pistons ? `, ${pistons} vérin(s)` : ''}. Ouverture : Propriétés › Ouverture (aussi en sélectionnant le caisson).`);
+  }
+
+  /** Ouvre (ou ferme) une porte : angle en degrés, 0 = fermée. Une entrée d'historique. */
+  setDoorOpening(id: string, angle: number): void {
+    const b = this.project.boards.find((x) => x.id === id);
+    if (!b?.door) return;
+    if (!setDoorAngle(this.project.boards, id, angle)) return;
+    this.commit();
+    this.status(b.door.angle === 0 ? `« ${b.name} » fermée.` : `« ${b.name} » ouverte à ${String(b.door.angle).replace('.', ',')}°.`);
+  }
+
   async insertTemplate(kind: TemplateKind): Promise<void> {
     if (kind === 'pieds') return this.insertLegs();
+    if (kind === 'porte') return this.insertDoor();
     const boards = await openTemplateDialog(kind);
     if (!boards) return;
     const label = kind === 'caisson' ? 'Caisson' : kind === 'etagere' ? 'Étagère' : 'Tiroir';
@@ -910,6 +1035,9 @@ export class Editor {
     });
     // Les copies d'un groupe forment un nouveau groupe, indépendant de l'original.
     regroupCopies(copies, () => newId('g'));
+    // Vérins copiés avec leur abattant : reliés à la copie de l'abattant.
+    const copyOf = new Map(src.map((b, i) => [b.id, copies[i].id]));
+    for (const c of copies) if (c.piston && copyOf.has(c.piston.door)) c.piston = { ...c.piston, door: copyOf.get(c.piston.door)! };
     this.project.boards.push(...copies);
     this.selection = copies.map((c) => c.id);
     this.commit();
@@ -939,7 +1067,12 @@ export class Editor {
       if (!set.has(b.id)) continue;
       n++;
       if (patch.name !== undefined) b.name = patch.name;
-      if (patch.size) b.size = [...patch.size] as Vec3;
+      if (patch.size) {
+        const next = [...patch.size] as Vec3;
+        // Le fil garde son axe même si une autre dimension devient la plus grande.
+        if (patch.grain === undefined && !isCylinder(b)) b.grain = keepGrainAxis(b.size, next, b.grain);
+        b.size = next;
+      }
       if (patch.position) b.position = [...patch.position] as Vec3;
       if (patch.rotation) b.rotation = [...patch.rotation] as Vec3;
       if (patch.materialId !== undefined) b.materialId = patch.materialId;
@@ -1335,7 +1468,7 @@ export class Editor {
   /** Aperçu de la liste de découpe puis export CSV. */
   async exportCutList(): Promise<void> {
     const list = buildCutList(this.project.boards, (id) => this.library.get(id)?.name);
-    if (!(await cutListDialog(list, this.project.name))) return;
+    if (!(await cutListDialog(list, this.project.name, hardwareList(this.project.boards)))) return;
     try {
       const data = new TextEncoder().encode(cutListToCsv(list));
       const where = await this.platform.saveFile(this.exportName('découpe', 'csv'), data, [{ name: 'Liste de découpe CSV', extensions: ['csv'] }]);
@@ -1470,6 +1603,31 @@ export class Editor {
     on('drill-done', () => this.stopDrill());
     on('btn-groove', () => (this.grooveMode ? this.stopGroove() : this.startGroove()));
     on('groove-done', () => this.stopGroove());
+    on('btn-assemble', () => (this.assembleOpen ? this.closeAssemble() : this.openAssemble()));
+    on('assemble-done', () => this.closeAssemble());
+    on('assemble-dowel', () => this.assemble('dowel'));
+    on('assemble-biscuit', () => this.assemble('biscuit'));
+    on('assemble-remove', () => this.assemble(null));
+    ($('assemble-biscuit-size') as HTMLSelectElement).addEventListener('change', (e) => {
+      this.jointOpts.biscuit = (e.target as HTMLSelectElement).value;
+    });
+    $('assemble-biscuit-size').addEventListener('keydown', (e) => e.stopPropagation());
+    for (const [id, field, label, min, max] of [
+      ['assemble-dowel-d', 'dowelDiameter', 'Diamètre', 4, 20],
+      ['assemble-dowel-l', 'dowelLength', 'Longueur', 15, 120],
+    ] as const) {
+      const input = $(id) as HTMLInputElement;
+      input.addEventListener('change', () => {
+        const v = parseNumber(input.value);
+        if (Number.isFinite(v) && v >= min && v <= max) this.jointOpts[field] = round(v, 1);
+        else this.status(`${label} des tourillons invalide : de ${min} à ${max} mm.`, true);
+        this.renderAssemblePanel();
+      });
+      input.addEventListener('keydown', (e) => {
+        e.stopPropagation();
+        if (e.key === 'Enter' || e.key === 'Escape') { if (e.key === 'Escape') input.value = String(this.jointOpts[field]).replace('.', ','); input.blur(); }
+      });
+    }
     for (const [id, label] of [['groove-width', 'Largeur'], ['groove-depth', 'Profondeur']] as const) {
       const input = $(id) as HTMLInputElement;
       const current = () => (id === 'groove-width' ? this.grooveWidth : this.grooveDepth);
@@ -1540,6 +1698,7 @@ export class Editor {
     on('btn-tpl-caisson', () => void this.insertTemplate('caisson'));
     on('btn-tpl-etagere', () => void this.insertTemplate('etagere'));
     on('btn-tpl-tiroir', () => void this.insertTemplate('tiroir'));
+    on('btn-tpl-porte', () => void this.insertDoor());
     on('btn-tpl-pieds', () => void this.insertLegs());
     on('btn-mode-translate', () => this.setMode('translate'));
     on('btn-mode-rotate', () => this.setMode('rotate'));
@@ -1593,8 +1752,118 @@ export class Editor {
     return (hit?.object.userData.boardId as string | undefined) ?? null;
   }
 
+  /** Planche sous le pointeur et point touché (coordonnées monde). */
+  private boardHitAt(clientX: number, clientY: number): { id: string; point: THREE.Vector3 } | null {
+    const rect = this.viewer.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.viewer.camera);
+    const hit = this.raycaster.intersectObjects(this.meshes.meshes(), false)[0];
+    const id = hit?.object.userData.boardId as string | undefined;
+    return id ? { id, point: hit.point.clone() } : null;
+  }
+
+  /** Point du plan sous le pointeur (null si le rayon est parallèle au plan). */
+  private planePointAt(clientX: number, clientY: number, plane: THREE.Plane): THREE.Vector3 | null {
+    const rect = this.viewer.canvas.getBoundingClientRect();
+    const ndc = new THREE.Vector2(((clientX - rect.left) / rect.width) * 2 - 1, -((clientY - rect.top) / rect.height) * 2 + 1);
+    this.raycaster.setFromCamera(ndc, this.viewer.camera);
+    return this.raycaster.ray.intersectPlane(plane, new THREE.Vector3());
+  }
+
+  /**
+   * Clic molette glissé sur une planche : déplace la planche, son groupe lié ou la sélection qui la
+   * contient (Alt : la planche seule). Le plan de glisser passe par le point saisi, perpendiculaire à
+   * l'axe du monde le plus proche de la direction de vue : la pièce suit le pointeur (vue de face :
+   * X/Y, de dessus : X/Z, de côté : Y/Z). Maj : plan horizontal (X/Z) quelle que soit la vue. Magnétisme (grille, bord à bord) comme le gizmo ;
+   * une seule entrée d'historique par glisser. Ailleurs que sur une planche, la molette garde son rôle.
+   */
+  /** Vrai pendant un glisser au clic molette (raccourcis clavier bloqués, comme pour le gizmo). */
+  private middleDragging = false;
+
+  private bindMiddleDrag(canvas: HTMLCanvasElement): void {
+    let drag: {
+      pointerId: number;
+      plane: THREE.Plane;
+      start: THREE.Vector3;
+      axes: [boolean, boolean, boolean];
+      starts: { board: Board; position: Vec3 }[];
+      changed: boolean;
+    } | null = null;
+    // Pas de défilement automatique du navigateur au clic molette dans la vue.
+    canvas.addEventListener('mousedown', (e) => { if (e.button === 1) e.preventDefault(); });
+    canvas.addEventListener('pointerdown', (e) => {
+      if (e.button !== 1 || drag) return;
+      if (this.edgeMode || this.profileMode || this.drillMode || this.grooveMode || this.gizmo.dragging) return;
+      const hit = this.boardHitAt(e.clientX, e.clientY);
+      if (!hit) return;
+      // Avant les contrôles d'orbite (dont la molette enfoncée zoome) : ils ne reçoivent pas l'événement.
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      if (!this.selection.includes(hit.id) || e.altKey) this.select(hit.id, false, e.altKey);
+      const dir = this.viewer.camera.getWorldDirection(new THREE.Vector3());
+      const abs = [Math.abs(dir.x), Math.abs(dir.y), Math.abs(dir.z)];
+      const n = e.shiftKey ? 1 : abs.indexOf(Math.max(...abs));
+      const normal = new THREE.Vector3(n === 0 ? 1 : 0, n === 1 ? 1 : 0, n === 2 ? 1 : 0);
+      drag = {
+        pointerId: e.pointerId,
+        plane: new THREE.Plane().setFromNormalAndCoplanarPoint(normal, hit.point),
+        start: hit.point,
+        axes: [n !== 0, n !== 1, n !== 2],
+        starts: this.selectedBoards().map((b) => ({ board: b, position: [...b.position] as Vec3 })),
+        changed: false,
+      };
+      canvas.setPointerCapture(e.pointerId);
+      this.middleDragging = true;
+      this.viewer.setNavigationEnabled(false);
+      canvas.style.cursor = 'grabbing';
+    }, { capture: true });
+    canvas.addEventListener('pointermove', (e) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      e.stopImmediatePropagation();
+      const p = this.planePointAt(e.clientX, e.clientY, drag.plane);
+      if (!p) return;
+      const d = p.sub(drag.start);
+      const move = (delta: Vec3) => {
+        for (const s of drag!.starts) {
+          s.board.position = [round(s.position[0] + delta[0], 3), round(s.position[1] + delta[1], 3), round(s.position[2] + delta[2], 3)];
+        }
+      };
+      const delta: Vec3 = [drag.axes[0] ? d.x : 0, drag.axes[1] ? d.y : 0, drag.axes[2] ? d.z : 0];
+      move(delta);
+      const moving = unionAabb(drag.starts.map((s) => boardAabb(s.board)));
+      const ids = new Set(drag.starts.map((s) => s.board.id));
+      const others = this.project.boards.filter((b) => !ids.has(b.id)).map(boardAabb);
+      if (moving) {
+        const snap = computeSnap(moving, others, this.snap, drag.axes).delta;
+        if (snap[0] !== 0 || snap[1] !== 0 || snap[2] !== 0) move([delta[0] + snap[0], delta[1] + snap[1], delta[2] + snap[2]]);
+      }
+      drag.changed = true;
+      const boards = drag.starts.map((s) => s.board);
+      this.meshes.updateTransforms(boards);
+      this.gizmo.attach(boards);
+      this.props.render(this.selectedBoards());
+    }, { capture: true });
+    const end = (e: PointerEvent) => {
+      if (!drag || e.pointerId !== drag.pointerId) return;
+      e.stopImmediatePropagation();
+      const { changed, starts } = drag;
+      drag = null;
+      this.middleDragging = false;
+      if (canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      this.viewer.setNavigationEnabled(true);
+      canvas.style.cursor = '';
+      if (changed && starts.some((s) => s.board.position.some((v, i) => v !== s.position[i]))) {
+        this.commit();
+        this.status(starts.length > 1 ? `${starts.length} planches déplacées.` : `« ${starts[0].board.name} » déplacée.`);
+      }
+    };
+    canvas.addEventListener('pointerup', end, { capture: true });
+    canvas.addEventListener('pointercancel', end, { capture: true });
+  }
+
   private bindViewport(): void {
     const canvas = this.viewer.canvas;
+    this.bindMiddleDrag(canvas);
     let down: { x: number; y: number; onGizmo: boolean } | null = null;
     canvas.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
@@ -1659,7 +1928,7 @@ export class Editor {
       if (this.blockBrowserKeys && isBrowserShortcut(e)) { e.preventDefault(); return; }
       if (document.querySelector('dialog[open]') || this.fileMenu.isOpen) return;
       // Pendant un glisser du gizmo, aucun raccourci : l'état du glisser référence les planches courantes.
-      if (this.gizmo.dragging) return;
+      if (this.gizmo.dragging || this.middleDragging) return;
       const ctrl = e.ctrlKey || e.metaKey;
       const key = e.key.toLowerCase();
       // Raccourcis de fichier : actifs même pendant une saisie (la saisie est d'abord validée).
@@ -1687,7 +1956,9 @@ export class Editor {
       else if (key === 'p') { if (this.profileMode) this.stopProfile(); else this.startProfile(); }
       else if (key === 't') { if (this.drillMode) this.stopDrill(); else this.startDrill(); }
       else if (key === 'u') { if (this.grooveMode) this.stopGroove(); else this.startGroove(); }
+      else if (key === 'a') { if (this.assembleOpen) this.closeAssemble(); else this.openAssemble(); }
       else if (e.key === 'Escape' && this.grooveMode) this.stopGroove();
+      else if (e.key === 'Escape' && this.assembleOpen) this.closeAssemble();
       else if (e.key === 'Escape' && this.drillMode) this.stopDrill();
       else if (e.key === 'Escape' && this.profileMode) this.stopProfile();
       else if (e.key === 'Escape' && this.edgeMode) this.cancelEdgeJoin();

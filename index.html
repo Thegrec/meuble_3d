@@ -40,12 +40,14 @@
           <button id="btn-profile" class="toggle" title="Profil d'arête : quart de rond ou chanfrein à 45° sur les arêtes que vous cliquez (P, Échap pour terminer)">Profil d'arête</button>
           <button id="btn-drill" class="toggle" title="Percer : trou rond ou carré, traversant ou borgne, au point cliqué sur une face (T, Échap pour terminer)">Percer</button>
           <button id="btn-groove" class="toggle" title="Rainurer : rainure d'un bout à l'autre d'une face, parallèle au bord le plus proche du clic (U, Échap pour terminer)">Rainurer</button>
+          <button id="btn-assemble" class="toggle" title="Assembler les planches sélectionnées qui se touchent : tourillons ou lamellos, percés automatiquement (A)">Assembler</button>
         </div>
         <div class="tool-group" aria-label="Gabarits">
           <span class="group-label">Gabarits</span>
           <button id="btn-tpl-caisson" title="Insérer un caisson">Caisson</button>
           <button id="btn-tpl-etagere" title="Insérer une étagère">Étagère</button>
           <button id="btn-tpl-tiroir" title="Insérer un tiroir simple">Tiroir</button>
+          <button id="btn-tpl-porte" title="Porte(s) à charnières ou abattant à vérins, ajustés sur le caisson sélectionné">Porte</button>
           <button id="btn-tpl-pieds" title="Ajouter 4 pieds cylindriques ou coniques sous la sélection (ou sous tout le meuble)">Pieds</button>
         </div>
         <div class="tool-group" aria-label="Historique">
@@ -127,7 +129,20 @@
             <button id="groove-done" title="Terminer (Échap)">Terminer</button>
           </div>
         </div>
-        <div class="view-help" id="view-help">Clic gauche : tourner · Clic droit : déplacer · Molette : zoom</div>
+        <div class="hinge-panel" id="assemble-panel" role="group" aria-label="Assembler" hidden>
+          <span class="hinge-title">Assembler</span>
+          <span class="hinge-hint" id="assemble-hint">sélectionnez les planches à assembler (une seule : toutes ses jonctions), puis choisissez l'assemblage ; le nombre de perçages dépend de la longueur</span>
+          <div class="hinge-row">
+            <button id="assemble-dowel" title="Tourillons : perçages ronds face à face dans les deux planches">● Tourillons</button>
+            <label class="hinge-angle">Ø <input id="assemble-dowel-d" type="text" inputmode="decimal" size="3" aria-label="Diamètre des tourillons en mm" /> mm</label>
+            <label class="hinge-angle">L <input id="assemble-dowel-l" type="text" inputmode="decimal" size="3" aria-label="Longueur des tourillons en mm" /> mm</label>
+            <button id="assemble-biscuit" title="Lamellos : rainures fraisées face à face dans les deux planches">▬ Lamellos</button>
+            <select id="assemble-biscuit-size" aria-label="Taille des lamellos"></select>
+            <button id="assemble-remove" title="Retirer les tourillons et lamellos des jonctions sélectionnées">✕ Retirer</button>
+            <button id="assemble-done" title="Fermer (Échap)">Fermer</button>
+          </div>
+        </div>
+        <div class="view-help" id="view-help">Clic gauche : tourner · Clic droit : déplacer · Molette : zoom · Clic molette sur une planche : la déplacer</div>
       </main>
 
       <aside class="panel right" aria-label="Propriétés et matériaux">

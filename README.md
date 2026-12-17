@@ -8,7 +8,7 @@ On assemble des planches en 3D, on leur donne une vraie texture de bois et on ob
 Fonctions principales :
 
 - **Planches** : ajout, déplacement et rotation à la souris (gizmo), dimensions au millimètre, duplication, annuler/rétablir.
-- **Gabarits** : caisson, étagère, tiroir simple, paramétrés à l'insertion.
+- **Gabarits** : caisson, étagère, tiroir sur coulisses (épaisseur réglable), porte à charnières et abattant à vérins, paramétrés à l'insertion.
 - **Magnétisme** : sur la grille (pas réglable) et bord à bord entre planches.
 - **Matériaux réalistes** : textures PBR [ambientCG](https://ambientcg.com) (couleur, relief, rugosité, occlusion), à l'échelle réelle. Sens du fil et chants réglables.
 - **Exports** : liste de découpe CSV (Excel), image PNG haute définition, modèle 3D GLB (Blender, visionneuses…).
@@ -77,20 +77,23 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Meuble3D_*_amd64.AppImage
 
 ## Prise en main
 
-> 📘 **Tutoriel illustré pas à pas** : [docs/HOWTO.md](docs/HOWTO.md) — construction complète d'une table de chevet (rainures, trous, tenons, tiroir, quarts de rond, charnière, pieds, matériaux, liste de découpe).
+> 📘 **Tutoriel illustré pas à pas** : [docs/HOWTO.md](docs/HOWTO.md) — construction complète d'une table de chevet (tourillons, rainures, trous, tenons, tiroir sur coulisses, porte et abattant, quarts de rond, charnière, pieds, matériaux, liste de découpe).
 
-1. **Ajouter des planches** : bouton **＋ Planche**, ou un gabarit (**Caisson**, **Étagère**, **Tiroir**). Un dialogue demande les dimensions extérieures et l'épaisseur.
+1. **Ajouter des planches** : bouton **＋ Planche**, ou un gabarit (**Caisson**, **Étagère**, **Tiroir**, **Porte**). Un dialogue demande les dimensions extérieures et l'épaisseur.
 2. **Sélectionner** une planche : clic dans la vue 3D ou dans la liste de gauche. **Maj+clic** ajoute une planche à la sélection ou l'en retire.
 3. **Déplacer / pivoter** : faites glisser les poignées du gizmo (outils **Déplacer** `G` et **Pivoter** `R`), ou saisissez les valeurs dans l'onglet **Propriétés** (dimensions, position, rotation en mm et en degrés).
 4. **Magnétisme** (barre d'outils) :
    - **Grille** : arrondit les positions au pas choisi (10 mm par défaut) ;
    - **Bord à bord** : colle une planche contre ses voisines.
+6. **Usiner et assembler** (groupe **Liaisons**) : **Profil d'arête** (`P` : quart de rond, chanfrein, feuillure), **Percer** (`T`), **Rainurer** (`U`) et **Assembler** (`A`). Ce dernier perce automatiquement des **tourillons** ou des **lamellos** entre les planches sélectionnées qui se touchent ; le nombre de perçages dépend de la longueur de la jonction. Les gabarits **Caisson** et **Étagère** sont assemblés par tourillons dès l'insertion (au choix : lamellos ou aucun). La liste de découpe compte la quincaillerie.
+7. **Portes, abattants et tiroirs** : sélectionnez un caisson puis **Porte** pour l'habiller d'une porte à charnières (une ou deux, en applique ou encastrée ; boîtiers Ø35 et embases percés automatiquement) ou d'un abattant à vérins à gaz. L'angle d'ouverture se règle dans **Propriétés › Ouverture**. Le **Tiroir** reçoit deux coulisses dont on règle l'épaisseur (0 = sans).
 5. **Vues** : orbite, face, dessus, côté. **Cadrer tout** (`F`) recentre la vue.
 
 **Souris** (vue 3D) :
 - clic gauche : tourner ;
 - clic droit : déplacer la vue ;
-- molette : zoomer.
+- molette : zoomer ;
+- clic molette glissé **sur une planche** : la déplacer, avec son groupe lié ou la sélection qui la contient. Elle suit le pointeur dans le plan face à la vue ; **Maj** : déplacement horizontal (au sol) ; **Alt** : la planche seule. Le magnétisme s'applique, et Ctrl+Z annule le glisser en une fois.
 
 ### Raccourcis clavier
 

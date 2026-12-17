@@ -15,6 +15,7 @@ import { normalizeMaterial } from './library';
 import { cleanupGroups } from './link';
 import { normalizeProfiles } from './profile';
 import { normalizeHoles } from './holes';
+import { normalizeDoor, normalizePiston } from './doors';
 import { normalizeGrooves } from './grooves';
 
 export const PROJECT_FORMAT = 'meuble3d';
@@ -252,7 +253,13 @@ export function normalizeBoard(raw: unknown, usedIds: Set<string>, names: string
     if (holes.length) board.holes = holes;
     const grooves = normalizeGrooves(raw.grooves);
     if (grooves.length) board.grooves = grooves;
+    const door = normalizeDoor(raw.door);
+    if (door) board.door = door;
   }
+  // Quincaillerie représentée (coulisse, vérin) et lien d'un vérin à son abattant.
+  if (raw.hardware === 'slide' || raw.hardware === 'piston') board.hardware = raw.hardware;
+  const piston = normalizePiston(raw.piston);
+  if (piston) board.piston = piston;
   return board;
 }
 

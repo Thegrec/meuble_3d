@@ -1,6 +1,6 @@
 /**
  * Section « Matériau » du panneau de propriétés (une planche) : matériau principal, matériau de
- * chant, sens du fil, échelle (vide = celle du matériau), décalage U/V en mm.
+ * chant, échelle (vide = celle du matériau), décalage U/V en mm.
  */
 import type { Board, LibraryMaterial } from '../core/model';
 import { round } from '../core/model';
@@ -23,20 +23,14 @@ export class MaterialSection {
   private signature = '';
   private readonly mainSel = h('select', { id: 'prop-material' });
   private readonly edgeSel = h('select', { id: 'prop-edge-material' });
-  private readonly grainSel = h('select', { id: 'prop-grain' });
   private readonly scaleInput = h('input', { type: 'text', inputMode: 'decimal', id: 'prop-scale' });
   private readonly offU = h('input', { type: 'text', inputMode: 'decimal', id: 'prop-offset-u' });
   private readonly offV = h('input', { type: 'text', inputMode: 'decimal', id: 'prop-offset-v' });
   private readonly info = h('div', { className: 'info small' });
 
   constructor(private readonly handlers: MaterialSectionHandlers) {
-    this.grainSel.append(
-      h('option', { value: '0' }, 'Le long (0°)'),
-      h('option', { value: '90' }, 'En travers (90°)'),
-    );
     this.mainSel.addEventListener('change', () => this.handlers.apply({ materialId: this.mainSel.value || null }));
     this.edgeSel.addEventListener('change', () => this.handlers.apply({ edgeMaterialId: this.edgeSel.value || null }));
-    this.grainSel.addEventListener('change', () => this.handlers.apply({ grain: this.grainSel.value === '90' ? 90 : 0 }));
     for (const input of [this.scaleInput, this.offU, this.offV]) {
       input.addEventListener('keydown', (e) => {
         if (e.key === 'Enter') input.blur();
@@ -55,7 +49,6 @@ export class MaterialSection {
       h('legend', {}, 'Matériau'),
       row('Faces', this.mainSel),
       row('Chants', this.edgeSel),
-      row('Sens du fil', this.grainSel),
       row('Échelle', this.scaleInput, 'mm'),
       row('Décal. U', this.offU, 'mm'),
       row('Décal. V', this.offV, 'mm'),
@@ -78,7 +71,6 @@ export class MaterialSection {
     const known = (id: string | null) => (id && materials.some((m) => m.id === id) ? id : '');
     this.mainSel.value = known(b.materialId);
     this.edgeSel.value = known(b.edgeMaterialId);
-    this.grainSel.value = String(b.grain);
     const mat = materials.find((m) => m.id === b.materialId);
     const set = (input: HTMLInputElement, v: string) => { if (document.activeElement !== input) input.value = v; };
     set(this.scaleInput, b.texScaleMm === null ? '' : String(round(b.texScaleMm, 2)));

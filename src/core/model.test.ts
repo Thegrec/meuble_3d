@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
-  cloneBoard, cloneProject, createBoard, createProject, grainAxis, newId, nextBoardName, round, thickness, thicknessAxis,
+  cloneBoard, cloneProject, createBoard, createProject, grainAxis, grainForAxis, keepGrainAxis, newId, nextBoardName, round, thickness, thicknessAxis,
 } from './model';
 
 describe('createBoard', () => {
@@ -136,5 +136,29 @@ describe('nextBoardName (bug testeur 5)', () => {
     names.splice(0, 1);
     const n = nextBoardName(names);
     expect(names).not.toContain(n);
+  });
+});
+
+describe('sens du fil par planche', () => {
+  it('grainForAxis : valeur de grain qui met le fil le long d\'un axe', () => {
+    expect(grainForAxis([600, 18, 300], 0)).toBe(0);
+    expect(grainForAxis([600, 18, 300], 2)).toBe(90);
+    expect(grainForAxis([600, 18, 300], 1)).toBeNull(); // épaisseur
+  });
+
+  it('keepGrainAxis : le fil garde son axe quand une autre dimension devient la plus grande', () => {
+    // Fil le long de Z (travers) sur 600 × 18 × 300, puis Z passe à 800 : le fil reste sur Z.
+    const g = keepGrainAxis([600, 18, 300], [600, 18, 800], 90);
+    expect(g).toBe(0);
+    expect(grainAxis([600, 18, 800], g)).toBe(2);
+    // Fil le long de X : X reste la plus grande, rien ne change.
+    expect(keepGrainAxis([600, 18, 300], [700, 18, 300], 0)).toBe(0);
+  });
+
+  it('keepGrainAxis : si l\'épaisseur change d\'axe, la valeur est gardée (règle de la plus grande dimension)', () => {
+    expect(keepGrainAxis([600, 18, 300], [10, 18, 300], 0)).toBe(0);
+    // Planche neuve à plat (fil le long de X) mise aux cotes d'un fond vertical : fil le long de Y (579).
+    expect(keepGrainAxis([600, 18, 300], [479, 579, 6], 0)).toBe(0);
+    expect(grainAxis([479, 579, 6], 0)).toBe(1);
   });
 });

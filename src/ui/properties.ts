@@ -1,14 +1,15 @@
 /**
- * Panneau de propriétés : nom, dimensions, position (centre), rotation (degrés), puis la section
+ * Panneau de propriétés : nom, dimensions, sens du fil, position (centre), rotation (degrés), puis la section
  * « Matériau » (src/ui/materialSection.ts). Les valeurs sont appliquées à la validation (Entrée ou
  * sortie du champ). Une saisie invalide est signalée puis le champ reprend la valeur du modèle.
  */
 import type { Board, LibraryMaterial, Vec3 } from '../core/model';
-import { AXIS_NAMES, isCylinder, normalizeTaper, round, TAPER_MIN, thickness, thicknessAxis } from '../core/model';
+import { AXIS_NAMES, grainAxis, isCylinder, normalizeTaper, round, TAPER_MIN, thickness, thicknessAxis } from '../core/model';
 import { h, parseNumber } from './dom';
 import { MaterialSection } from './materialSection';
 import { acceptedHoles, describeProfiles, holeFits } from '../core/profile';
 import { describeGroove, grooveCrossAxis, grooveFits, type BoardGroove } from '../core/grooves';
+import { DOOR_MAX_ANGLE } from '../core/doors';
 import { describeHole, holeFaceName, holePlaneAxes, isThrough, normalizeHoles, type BoardHole } from '../core/holes';
 
 export type BoardPatch = Partial<Omit<Board, 'id'>>;
@@ -26,6 +27,8 @@ export interface PropertiesHandlers {
   drill(): void;
   /** Ouvre le mode « Rainurer » (clic sur une face). */
   groove(): void;
+  /** Ouvre une porte à l'angle donné (degrés, 0 = fermée). */
+  doorAngle(id: string, angle: number): void;
 }
 
 type VecField = 'size' | 'position' | 'rotation';
@@ -35,6 +38,9 @@ export class PropertiesPanel {
   private boardId: string | null = null;
   private inputs = new Map<string, HTMLInputElement>();
   private thickEl: HTMLElement | null = null;
+  private grainSel: HTMLSelectElement | null = null;
+  private doorInput: HTMLInputElement | null = null;
+  private grainInfo: HTMLElement | null = null;
   private builtCylinder = false;
   private profileInfo: HTMLElement | null = null;
   private profileClear: HTMLButtonElement | null = null;
@@ -56,8 +62,11 @@ export class PropertiesPanel {
       this.board = null;
       this.boardId = null;
       this.inputs.clear();
+      // Portes de la sélection (souvent un caisson lié) : ouvrables sans les sélectionner seules.
+      const doors = selection.filter((b) => b.door).slice(0, 4);
       this.root.replaceChildren(
         h('div', { className: 'props' },
+          ...doors.map((d) => this.doorFieldset(d, true).el),
           h('p', { className: 'multi' }, selection.length === 0
             ? 'Aucune planche sélectionnée. Cliquez sur une planche dans la vue ou dans la liste.'
             : `${selection.length} planches sélectionnées. Utilisez le gizmo ou les flèches pour les déplacer ensemble, `
@@ -116,6 +125,7 @@ export class PropertiesPanel {
       e.stopPropagation();
     });
 
+    this.doorInput = null;
     this.thickEl = h('div', { className: 'thick info' });
     const dims = cyl
       ? vecSet('Dimensions', 'size', ['Ø haut X', 'Hauteur Y', 'Ø haut Z'], 'mm')
@@ -136,12 +146,76 @@ export class PropertiesPanel {
         h('fieldset', {}, h('legend', {}, 'Forme'), h('div', { className: 'row wide' }, h('label', {}, 'Forme'), shapeSelect, h('span'))),
         dims,
         this.thickEl,
+        ...(cyl ? [] : [this.buildGrain()]),
         vecSet('Position (centre)', 'position', ['X', 'Y', 'Z'], 'mm'),
         vecSet('Rotation', 'rotation', ['X', 'Y', 'Z'], '°'),
+        ...(b.door ? [this.buildDoor(b)] : []),
         ...(cyl ? [] : [this.buildProfiles(), this.buildHoles(), this.buildGrooves()]),
         this.material.build(),
       ),
     );
+  }
+
+  /**
+   * Section « Sens du fil » : axe du fil de cette planche (le long de l'une des deux dimensions
+   * qui ne sont pas l'épaisseur). Il oriente la texture et donne la longueur de la liste de découpe.
+   */
+  private buildGrain(): HTMLElement {
+    const sel = h('select', { id: 'prop-grain', title: 'Direction des fibres du bois sur cette planche' },
+      h('option', { value: '0' }), h('option', { value: '90' }));
+    sel.addEventListener('change', () => {
+      if (this.boardId) this.handlers.apply(this.boardId, { grain: sel.value === '90' ? 90 : 0 });
+    });
+    sel.addEventListener('keydown', (e) => e.stopPropagation());
+    const turn = h('button', { type: 'button', id: 'prop-grain-turn', title: 'Faire tourner le fil de 90° sur cette planche' }, '⇄ Tourner de 90°');
+    turn.addEventListener('click', () => {
+      if (this.boardId && this.board) this.handlers.apply(this.boardId, { grain: this.board.grain === 90 ? 0 : 90 });
+    });
+    this.grainSel = sel;
+    this.grainInfo = h('p', { className: 'info small' });
+    return h('fieldset', {}, h('legend', {}, 'Sens du fil'),
+      h('div', { className: 'row wide' }, h('label', {}, 'Fil'), sel, h('span')),
+      h('div', { className: 'button-row' }, turn),
+      this.grainInfo);
+  }
+
+  private buildDoor(b: Board): HTMLElement {
+    const { el, input } = this.doorFieldset(b, false);
+    this.doorInput = input;
+    return el;
+  }
+
+  /**
+   * Section « Ouverture » d'une porte : angle (0 = fermée) et boutons Fermer / Ouvrir.
+   * `compact` : dans une sélection de plusieurs planches (nom de la porte en titre).
+   */
+  private doorFieldset(b: Board, compact: boolean): { el: HTMLElement; input: HTMLInputElement } {
+    const id = b.id;
+    const max = DOOR_MAX_ANGLE[b.door!.kind];
+    const input = h('input', { type: 'text', inputMode: 'decimal', className: 'door-angle', value: String(round(b.door!.angle, 1)).replace('.', ',') });
+    input.addEventListener('change', () => {
+      const v = parseNumber(input.value);
+      if (Number.isFinite(v) && v >= 0 && v <= max) this.handlers.doorAngle(id, v);
+      else {
+        this.handlers.error(`Angle d'ouverture invalide : de 0 (fermée) à ${max}°.`);
+        input.value = String(round(b.door!.angle, 1)).replace('.', ',');
+      }
+    });
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') input.blur();
+      e.stopPropagation();
+    });
+    const close = h('button', { type: 'button', title: 'Refermer la porte (0°)' }, 'Fermer');
+    close.addEventListener('click', () => this.handlers.doorAngle(id, 0));
+    const open = h('button', { type: 'button', title: `Ouvrir à 90° (au plus ${max}°)` }, 'Ouvrir à 90°');
+    open.addEventListener('click', () => this.handlers.doorAngle(id, 90));
+    const kind = b.door!.kind === 'flap' ? 'Abattant relevable (charnières en haut, vérins)' : 'Porte à charnières';
+    const el = h('fieldset', { className: 'door-section' },
+      h('legend', {}, compact ? `Ouverture — ${b.name}` : 'Ouverture'),
+      h('div', { className: 'row' }, h('label', {}, 'Angle'), input, h('span', { className: 'unit' }, '°')),
+      h('div', { className: 'button-row' }, close, open),
+      h('p', { className: 'info small' }, `${kind} : de 0 (fermée) à ${max}°.`));
+    return { el, input };
   }
 
   /** Section « Arêtes » : résumé des profils, accès au mode de choix, retrait de tous les profils. */
@@ -324,6 +398,7 @@ export class PropertiesPanel {
       if (input && document.activeElement !== input) input.value = v;
     };
     set('name', b.name);
+    if (this.doorInput && b.door && document.activeElement !== this.doorInput) this.doorInput.value = String(round(b.door.angle, 1)).replace('.', ',');
     for (let i = 0; i < 3; i++) {
       set(`size${i}`, String(round(b.size[i], 2)));
       set(`position${i}`, String(round(b.position[i], 2)));
@@ -340,7 +415,22 @@ export class PropertiesPanel {
       this.thickEl.replaceChildren(
         'Épaisseur détectée : ', h('strong', {}, `${round(thickness(b.size), 2)} mm`), ` (axe ${AXIS_NAMES[t]})`,
       );
+      this.fillGrain(b);
     }
+  }
+
+  private fillGrain(b: Board): void {
+    const sel = this.grainSel;
+    if (!sel || !this.grainInfo) return;
+    const along = (g: 0 | 90) => grainAxis(b.size, g);
+    const label = (g: 0 | 90) => `Le long de ${AXIS_NAMES[along(g)]} (${round(b.size[along(g)], 2)} mm)`;
+    sel.options[0].textContent = label(0);
+    sel.options[1].textContent = label(90);
+    sel.value = String(b.grain);
+    const g = along(b.grain);
+    const other = ([0, 1, 2] as const).find((a) => a !== g && a !== thicknessAxis(b.size))!;
+    this.grainInfo.textContent = `Liste de découpe : longueur ${round(b.size[g], 2)} mm (sens du fil) × largeur ${round(b.size[other], 2)} mm.`
+      + (b.materialId ? '' : ' Appliquez un matériau bois pour voir le fil dans la vue.');
   }
 
   private commitVec(field: VecField, axis: number, input: HTMLInputElement): void {

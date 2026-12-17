@@ -92,7 +92,8 @@ export function buildCutList(boards: readonly Board[], nameOf: MaterialNamer = (
     return l;
   };
   const groups = new Map<string, CutRow & { materialKey: string | null }>();
-  for (const b of boards) {
+  // Quincaillerie (coulisses, vérins) : pas des pièces à débiter.
+  for (const b of boards.filter((x) => !x.hardware)) {
     const d = cutDimensions(b);
     const faceId = known(b.materialId);
     // Chants : matériau introuvable → celui des faces (comme dans la vue 3D) ; distinct seulement

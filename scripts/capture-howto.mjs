@@ -197,6 +197,8 @@ async function fillDialog(values) {
     if (typeof v === 'boolean') {
       const checked = await page.$eval(sel, (e) => e.checked);
       if (checked !== v) await page.click(sel);
+    } else if (await page.$eval(sel, (e) => e.tagName === 'SELECT')) {
+      await page.select(sel, String(v));
     } else {
       await page.$eval(sel, (e) => { e.value = ''; e.focus(); });
       await page.keyboard.type(String(v));
@@ -285,8 +287,8 @@ async function run() {
   console.log('\n■ Caisson');
   await page.click('#btn-tpl-caisson');
   await page.waitForSelector('dialog[open]');
-  await fillDialog({ largeur: 500, hauteur: 600, profondeur: 400, epaisseur: 18, fond: false });
-  await annotate([{ sel: 'dialog[open] .grid', n: 1 }, { sel: 'dialog[open] #tpl-fond', n: 2 }, { sel: 'dialog[open] button.primary', n: 3 }]);
+  await fillDialog({ largeur: 500, hauteur: 600, profondeur: 400, epaisseur: 18, fond: false, assemblage: 'dowel' });
+  await annotate([{ sel: 'dialog[open] .grid', n: 1 }, { sel: 'dialog[open] #tpl-fond', n: 2 }, { sel: 'dialog[open] #tpl-assemblage', n: 3 }, { sel: 'dialog[open] button.primary', n: 4 }]);
   await shot('03-caisson-dialogue');
   await page.click('dialog[open] button.primary');
   await page.waitForFunction(() => !document.querySelector('dialog[open]'));
@@ -295,6 +297,7 @@ async function run() {
   const side = await board('Caisson — Côté gauche');
   check('côté gauche en x = −241', Math.abs(side.position[0] + 241) < 1e-6, JSON.stringify(side.position));
   check('planches du caisson liées', !!side.groupId);
+  check('caisson assemblé par tourillons (2 jonctions × 4 sur chaque côté)', side.holes?.filter((h) => h.joint === 'dowel').length === 8, JSON.stringify(side.holes));
   await camera([900, 900, 1500], [0, 300, 0]);
   await annotate([{ sel: '#btn-tpl-caisson', n: 1 }, { sel: '#board-list', n: 2, pad: 0 }]);
   await shot('04-caisson');
@@ -376,7 +379,8 @@ async function run() {
   // Mortaise allongée à la profondeur de la tablette : 8 × 360 mm (Propriétés › Trous).
   for (const name of ['Caisson — Côté gauche', 'Caisson — Côté droit']) {
     const b = await board(name);
-    if (b.holes?.length) await patch(name, { holes: [{ ...b.holes[0], center: [380, 210], size: [8, 360] }] });
+    const mortise = (b.holes ?? []).find((h) => !h.joint);
+    if (mortise) await patch(name, { holes: [...b.holes.filter((h) => h !== mortise), { ...mortise, center: [380, 210], size: [8, 360] }] });
   }
   await ev(() => window.meuble3d.select(window.meuble3d.project.boards.find((b) => b.name === 'Caisson — Côté gauche').id, false, true));
   await camera([150, 520, 500], [-232, 380, 10]);
@@ -384,8 +388,9 @@ async function run() {
   await annotate([{ sel: holeFs, n: 1 }]);
   await shot('09-mortaises');
   await clearAnnot();
-  const sideHoles = (await board('Caisson — Côté gauche')).holes;
-  check('mortaise 8 × 360, prof. 10', sideHoles?.[0]?.size[1] === 360 && sideHoles[0].depth === 10, JSON.stringify(sideHoles));
+  const sideHoles = (await board('Caisson — Côté gauche')).holes ?? [];
+  const mortiseHole = sideHoles.find((h) => !h.joint);
+  check('mortaise 8 × 360, prof. 10 (tourillons gardés)', mortiseHole?.size[1] === 360 && mortiseHole.depth === 10 && sideHoles.filter((h) => h.joint === 'dowel').length === 8, JSON.stringify(sideHoles));
 
   // ------------------------------------------------------------ 6. tablette à tenons
   console.log('\n■ Tablette à tenons');
@@ -432,8 +437,8 @@ async function run() {
   console.log('\n■ Tiroir');
   await page.click('#btn-tpl-tiroir');
   await page.waitForSelector('dialog[open]');
-  await fillDialog({ largeur: 460, hauteur: 150, profondeur: 380 });
-  await annotate([{ sel: 'dialog[open] .grid', n: 1 }, { sel: 'dialog[open] button.primary', n: 2 }]);
+  await fillDialog({ largeur: 460, hauteur: 150, profondeur: 380, epaisseurCoulisse: 12.5 });
+  await annotate([{ sel: 'dialog[open] .grid', n: 1 }, { sel: 'dialog[open] #tpl-epaisseurCoulisse', n: 2 }, { sel: 'dialog[open] button.primary', n: 3 }]);
   await shot('12-tiroir-dialogue');
   await page.click('dialog[open] button.primary');
   await page.waitForFunction(() => !document.querySelector('dialog[open]'));
@@ -445,7 +450,9 @@ async function run() {
   await annotate([{ sel: '#btn-tpl-tiroir', n: 1 }, { sel: '#btn-mode-translate', n: 2 }]);
   await shot('13-tiroir');
   await clearAnnot();
-  check('tiroir sélectionné en entier (lié)', (await ev(() => window.meuble3d.selection.length)) === 5);
+  check('tiroir sélectionné en entier (lié, avec ses 2 coulisses)', (await ev(() => window.meuble3d.selection.length)) === 7);
+  const slides = await ev(() => window.meuble3d.project.boards.filter((b) => b.hardware === 'slide').map((b) => b.size));
+  check('coulisses 12,5 × 45 × 350', JSON.stringify(slides) === '[[12.5,45,350],[12.5,45,350]]', JSON.stringify(slides));
 
   // ------------------------------------------------------------ 8. plateau + quart de rond
   console.log('\n■ Plateau');
@@ -465,6 +472,37 @@ async function run() {
   const rounds = (plateau.profiles ?? []).filter((p) => p.type === 'round').map((p) => p.edge).sort((a, b) => a - b);
   check('quarts de rond sur 3 arêtes du plateau', rounds.join() === '3,10,11', rounds.join());
   if (rounds.join() !== '3,10,11') await patch('Plateau', { profiles: [3, 10, 11].map((edge) => ({ edge, type: 'round', size: 6 })) });
+
+  // ------------------------------------------------------------ 8 bis. plateau assemblé par tourillons
+  console.log('\n■ Assembler le plateau');
+  await select('Plateau');
+  await page.click('#btn-assemble');
+  await page.click('#assemble-dowel');
+  await sleep(200);
+  const pl = await board('Plateau');
+  const plDowels = (pl.holes ?? []).filter((h) => h.joint === 'dowel');
+  check('plateau percé de tourillons (dessus + 2 côtés du caisson)', plDowels.length >= 8 && plDowels.every((h) => h.side === -1 && h.axis === 1), JSON.stringify(pl.holes));
+  const topHoles = (await board('Caisson — Dessus')).holes ?? [];
+  check('dessus du caisson percé en vis-à-vis', topHoles.some((h) => h.joint === 'dowel' && h.axis === 1 && h.side === 1), JSON.stringify(topHoles));
+  // Vue éclatée (image seulement) : plateau soulevé de 150 mm, perçages face à face visibles.
+  await showOnly(['Plateau', 'Caisson — Dessus', 'Caisson — Côté gauche', 'Caisson — Côté droit', 'Fond']);
+  const lift = (dy) => ev((d) => {
+    const ed = window.meuble3d;
+    const id = ed.project.boards.find((x) => x.name === 'Plateau').id;
+    const m = ed.viewer.boardsGroup.children.find((x) => x.userData.boardId === id);
+    m.position.y += d;
+    for (const c of m.children) c.updateMatrixWorld?.(true);
+  }, dy);
+  // Plateau gardé sélectionné (panneau actif), gizmo masqué pour l'image.
+  await ev(() => window.meuble3d.gizmo.attach([]));
+  await lift(150);
+  await camera([520, 900, 760], [0, 650, 0]);
+  await annotate([{ sel: '#btn-assemble', n: 1 }, { sel: '#assemble-panel', n: 2 }, { sel: '#assemble-dowel', n: 3 }]);
+  await shot('14b-assembler', { wait: 500 });
+  await clearAnnot();
+  await lift(-150);
+  await showOnly(null);
+  await page.click('#assemble-done');
 
   // ------------------------------------------------------------ 9. dosseret : Joindre + Charnière
   console.log('\n■ Dosseret');
@@ -552,6 +590,9 @@ async function run() {
   await clearAnnot();
   await page.click('#menu-csv');
   await page.waitForSelector('dialog[open]');
+  const hardware = await ev(() => [...document.querySelectorAll('#cutlist-hardware li')].map((l) => l.textContent));
+  check('liste de découpe : quincaillerie (tourillons)', hardware.some((t) => /tourillons Ø8/.test(t)), JSON.stringify(hardware));
+  await ev(() => document.querySelector('#cutlist-hardware')?.scrollIntoView());
   await shot('20-liste-decoupe');
   await page.click('dialog[open] button:not(.primary)');
   await page.waitForFunction(() => !document.querySelector('dialog[open]'));
@@ -567,6 +608,59 @@ async function run() {
   await sleep(300);
   await annotate([{ sel: '.view-buttons [data-view="face"]', n: 1 }]);
   await shot('23-vue-face', { wait: 500 });
+  await clearAnnot();
+  await ev(() => window.meuble3d.setView('orbit'));
+
+  // ------------------------------------------------------------ 14. aller plus loin : porte et abattant
+  console.log('\n■ Porte et abattant');
+  const newCarcass = async (values) => {
+    await ev(() => window.meuble3d.select(null));
+    await page.click('#btn-tpl-caisson');
+    await page.waitForSelector('dialog[open]');
+    await fillDialog(values);
+    await page.click('dialog[open] button.primary');
+    await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+    return ev(() => {
+      const ed = window.meuble3d;
+      const sel = ed.project.boards.filter((b) => ed.selection.includes(b.id));
+      return sel.reduce((x, b) => x + b.position[0], 0) / sel.length;
+    });
+  };
+  const cx1 = await newCarcass({ largeur: 500, hauteur: 700, profondeur: 400, epaisseur: 18, fond: true, assemblage: 'dowel' });
+  await page.click('#btn-tpl-porte');
+  await page.waitForSelector('dialog[open]');
+  await fillDialog({ type: 'hinged', pose: 'applique', nombre: '1', cote: 'gauche', epaisseur: 18, jeu: 2 });
+  await camera([cx1 + 900, 1000, 1500], [cx1, 350, 0]);
+  await annotate([{ sel: '#btn-tpl-porte', n: 1 }, { sel: 'dialog[open] .grid', n: 2 }, { sel: 'dialog[open] button.primary', n: 3 }]);
+  await shot('24-porte-dialogue');
+  await clearAnnot();
+  await page.click('dialog[open] button.primary');
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+  const door = await ev(() => JSON.parse(JSON.stringify(window.meuble3d.project.boards.find((b) => b.door?.kind === 'hinged'))));
+  check('porte en applique 498 × 698, 2 charnières', door?.size[0] === 498 && door.size[1] === 698 && door.holes.filter((h) => h.joint === 'hinge').length === 2, JSON.stringify(door?.size));
+  await page.click('.door-section .button-row button:last-child');
+  await sleep(200);
+  check('porte ouverte à 90°', (await ev(() => window.meuble3d.project.boards.find((b) => b.door?.kind === 'hinged').door.angle)) === 90);
+  await camera([cx1 + 700, 900, 1300], [cx1 - 100, 350, 150]);
+  await propsSection('Ouverture');
+  await annotate([{ sel: '.door-section', n: 1 }]);
+  await shot('25-porte-ouverte', { wait: 500 });
+  await clearAnnot();
+
+  const cx2 = await newCarcass({ largeur: 600, hauteur: 400, profondeur: 350, epaisseur: 18, fond: true, assemblage: 'dowel' });
+  await page.click('#btn-tpl-porte');
+  await page.waitForSelector('dialog[open]');
+  await fillDialog({ type: 'flap', pose: 'applique', verins: '2', epaisseur: 18, jeu: 2 });
+  await page.click('dialog[open] button.primary');
+  await page.waitForFunction(() => !document.querySelector('dialog[open]'));
+  const flapId = await ev(() => window.meuble3d.project.boards.find((b) => b.door?.kind === 'flap').id);
+  await ev((id) => window.meuble3d.setDoorOpening(id, 80), flapId);
+  const pist = await ev((id) => window.meuble3d.project.boards.filter((b) => b.piston?.door === id).length, flapId);
+  check('abattant ouvert à 80°, 2 vérins', pist === 2);
+  await camera([cx2 + 800, 800, 1100], [cx2, 250, 100]);
+  await propsSection('Ouverture');
+  await annotate([{ sel: '#btn-tpl-porte', n: 1 }, { sel: '.door-section', n: 2 }]);
+  await shot('26-abattant', { wait: 500 });
   await clearAnnot();
 
   check('aucune erreur dans la console', errors.length === 0, errors.join(' | '));

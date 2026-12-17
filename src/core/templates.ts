@@ -32,6 +32,22 @@ export interface TiroirParams {
   epaisseurFacade: number;
   epaisseurCotes: number;
   epaisseurFond: number;
+  /**
+   * Épaisseur des coulisses (mm, de chaque côté) ; 0 ou absent = sans coulisse. Le corps du
+   * tiroir est rétréci d'autant : corps + 2 coulisses = largeur L (celle de la façade).
+   */
+  epaisseurCoulisse?: number;
+}
+
+/** Longueurs commerciales des coulisses (mm). */
+export const SLIDE_LENGTHS = [250, 300, 350, 400, 450, 500, 550, 600, 650, 700];
+/** Hauteur représentée d'une coulisse (mm). */
+export const SLIDE_HEIGHT = 45;
+
+/** Plus grande longueur commerciale de coulisse qui tient dans la profondeur du corps (sinon celle-ci). */
+export function slideLength(depth: number): number {
+  const fit = SLIDE_LENGTHS.filter((l) => l <= depth);
+  return fit.length ? fit[fit.length - 1] : depth;
 }
 
 export const DEFAULT_CAISSON: CaissonParams = {
@@ -170,8 +186,10 @@ export function etagere(p: EtagereParams, prefix = 'Étagère'): Board[] {
 
 /**
  * Tiroir simple : façade pleine (L × H) à l'avant ; derrière, un caisson ouvert en haut :
- * fond sous les côtés (pleine largeur), côtés posés sur le fond, arrière entre les côtés
- * (épaisseur des côtés).
+ * fond sous les côtés (pleine largeur du corps), côtés posés sur le fond, arrière entre les côtés
+ * (épaisseur des côtés). Avec des coulisses (épaisseur > 0), le corps est rétréci de deux
+ * épaisseurs et une coulisse (quincaillerie, hors liste de découpe) est posée contre chaque côté :
+ * longueur commerciale (SLIDE_LENGTHS) qui tient dans le corps, depuis l'arrière de la façade.
  */
 export function tiroir(p: TiroirParams, prefix = 'Tiroir'): Board[] {
   positive('La largeur', p.largeur);
@@ -190,16 +208,31 @@ export function tiroir(p: TiroirParams, prefix = 'Tiroir'): Board[] {
     throw new TemplateError("L'épaisseur des côtés doit être inférieure à la profondeur, à la hauteur et à la largeur utiles.");
   }
   if (D <= ef || L <= ef) throw new TemplateError("L'épaisseur du fond doit être inférieure à la profondeur utile et à la largeur.");
+  const s = p.epaisseurCoulisse ?? 0;
+  if (!Number.isFinite(s) || s < 0 || s > 30) throw new TemplateError("L'épaisseur des coulisses doit être comprise entre 0 (sans coulisse) et 30 mm.");
+  const Lb = L - 2 * s; // largeur du corps, entre les coulisses
+  if (Lb - 2 * ec <= ec) throw new TemplateError('La largeur est insuffisante pour ces coulisses.');
 
   const zBody = -P / 2 + D / 2;
   const hs = H - ef; // hauteur des côtés et de l'arrière
   const ys = ef + hs / 2;
-  const xs = L / 2 - ec / 2;
-  return [
+  const xs = Lb / 2 - ec / 2;
+  const boards = [
     board(`${prefix} — Façade`, [L, H, ea], [0, H / 2, P / 2 - ea / 2]),
-    board(`${prefix} — Fond`, [L, ef, D], [0, ef / 2, zBody]),
+    board(`${prefix} — Fond`, [Lb, ef, D], [0, ef / 2, zBody]),
     board(`${prefix} — Côté gauche`, [ec, hs, D], [-xs, ys, zBody]),
     board(`${prefix} — Côté droit`, [ec, hs, D], [xs, ys, zBody]),
-    board(`${prefix} — Arrière`, [L - 2 * ec, hs, ec], [0, ys, -P / 2 + ec / 2]),
+    board(`${prefix} — Arrière`, [Lb - 2 * ec, hs, ec], [0, ys, -P / 2 + ec / 2]),
   ];
+  if (s > 0) {
+    const len = slideLength(D);
+    const hc = Math.min(SLIDE_HEIGHT, hs);
+    const zSlide = P / 2 - ea - len / 2;
+    for (const [label, x] of [['gauche', -(L / 2 - s / 2)], ['droite', L / 2 - s / 2]] as const) {
+      const c = board(`${prefix} — Coulisse ${label}`, [s, hc, len], [x, ys, zSlide]);
+      c.hardware = 'slide';
+      boards.push(c);
+    }
+  }
+  return boards;
 }

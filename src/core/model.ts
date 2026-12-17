@@ -41,6 +41,31 @@ export interface Board {
   holes?: BoardHole[];
   /** Rainures (entailles d'un bout à l'autre d'une face), pavés seulement. Voir src/core/grooves.ts. */
   grooves?: BoardGroove[];
+  /** Porte ou abattant : pivote autour d'une de ses arêtes (ouverture). Voir src/core/doors.ts. */
+  door?: DoorMotion;
+  /** Quincaillerie représentée en 3D (coulisse, vérin) : hors liste de découpe, comptée à part. */
+  hardware?: HardwareKind;
+  /** Vérin : relié à une porte (point d'attache en coordonnées locales de la porte). */
+  piston?: PistonLink;
+}
+
+export type DoorKind = 'hinged' | 'flap';
+
+/** Ouverture d'une porte : arête-charnière (index boardEdges), sens et angle actuel (degrés). */
+export interface DoorMotion {
+  kind: DoorKind;
+  edge: number;
+  sign: 1 | -1;
+  angle: number;
+}
+
+export type HardwareKind = 'slide' | 'piston';
+
+export interface PistonLink {
+  /** Identifiant de la porte (abattant) qui porte la tige du vérin. */
+  door: string;
+  /** Point d'attache sur la porte, en mm, repère local centré de la porte. */
+  anchor: Vec3;
 }
 
 export type BoardShape = 'box' | 'cylinder';
@@ -148,6 +173,8 @@ export function cloneBoard(b: Board): Board {
     ...(b.profiles ? { profiles: b.profiles.map((p) => ({ ...p })) } : {}),
     ...(b.grooves ? { grooves: b.grooves.map((g) => ({ ...g })) } : {}),
     ...(b.holes ? { holes: b.holes.map((h) => ({ ...h, center: [...h.center] as [number, number], size: [...h.size] as [number, number] })) } : {}),
+    ...(b.door ? { door: { ...b.door } } : {}),
+    ...(b.piston ? { piston: { door: b.piston.door, anchor: [...b.piston.anchor] as Vec3 } } : {}),
   };
 }
 
@@ -175,6 +202,25 @@ export function grainAxis(size: Vec3, grain: 0 | 90): Axis {
   const longest = size[b] > size[a] ? b : a;
   const shortest = longest === a ? b : a;
   return grain === 90 ? shortest : longest;
+}
+
+/** Valeur de `grain` qui met le fil le long de `axis` (null si `axis` est l'épaisseur). */
+export function grainForAxis(size: Vec3, axis: Axis): 0 | 90 | null {
+  if (grainAxis(size, 0) === axis) return 0;
+  if (grainAxis(size, 90) === axis) return 90;
+  return null;
+}
+
+/**
+ * Sens du fil après un redimensionnement : `grain` est relatif à la plus grande dimension, donc
+ * le fil garderait sa valeur mais changerait d'axe si une autre dimension devient la plus grande.
+ * On garde l'axe du fil tant que l'épaisseur reste sur le même axe ; si l'épaisseur change d'axe
+ * (planche retaillée autrement, par exemple une planche neuve mise aux cotes d'un panneau
+ * vertical), `grain` garde sa valeur : le fil reprend la règle de la plus grande dimension.
+ */
+export function keepGrainAxis(oldSize: Vec3, newSize: Vec3, grain: 0 | 90): 0 | 90 {
+  if (thicknessAxis(oldSize) !== thicknessAxis(newSize)) return grain;
+  return grainForAxis(newSize, grainAxis(oldSize, grain)) ?? grain;
 }
 
 /**

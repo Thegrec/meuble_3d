@@ -44,7 +44,8 @@ export function infoDialog(title: string, intro: string, items: string[] = []): 
 }
 
 /** Aperçu de la liste de découpe ; renvoie true si l'utilisateur clique « Exporter CSV ». */
-export function cutListDialog(list: CutList, projectName: string): Promise<boolean> {
+/** `hardware` : lignes de quincaillerie d'assemblage (« 16 tourillons Ø8 »…). */
+export function cutListDialog(list: CutList, projectName: string, hardware: string[] = []): Promise<boolean> {
   return new Promise((resolve) => {
     const { dialog } = modal('cutlist-dialog', (close) => {
       const cancel = h('button', { type: 'button' }, 'Fermer');
@@ -77,7 +78,9 @@ export function cutListDialog(list: CutList, projectName: string): Promise<boole
         h('div', { className: 'cut-scroll' },
           h('table', { className: 'cut-table', id: 'cutlist-table' }, h('thead', {}, head), body),
           list.totals.length ? h('h4', {}, 'Surface par matériau') : null,
-          list.totals.length ? totals : null),
+          list.totals.length ? totals : null,
+          hardware.length ? h('h4', {}, 'Quincaillerie d\'assemblage') : null,
+          hardware.length ? h('ul', { className: 'hardware', id: 'cutlist-hardware' }, ...hardware.map((t) => h('li', {}, t))) : null),
         h('div', { className: 'actions' }, cancel, ok),
       ];
     }, () => resolve(false));
@@ -172,10 +175,12 @@ export const SHORTCUTS: [string, string][] = [
   ['P', 'Profil d\'arête : quart de rond, chanfrein 45° ou feuillure (tenon) sur les arêtes cliquées'],
   ['T', 'Percer : trou rond ou carré au point cliqué sur une face'],
   ['U', 'Rainurer : rainure d\'un bout à l\'autre d\'une face, parallèle au bord le plus proche'],
+  ['A', 'Assembler : tourillons ou lamellos sur les jonctions des planches sélectionnées'],
   ['Échap', 'Terminer Percer, Rainurer ou Profil d\'arête / annuler Joindre / fermer la Charnière, sinon désélectionner'],
   ['Ctrl+L / Ctrl+Maj+L', 'Lier / délier la sélection'],
   ['J', 'Joindre : arête de la pièce fixe, puis arête de la pièce à déplacer (collées puis liées) ; ensuite, panneau Charnière pour la faire pivoter autour de l\'arête'],
   ['Alt+clic', 'Sélectionner une seule planche d\'un groupe lié'],
+  ['Clic molette glissé', 'Sur une planche : la déplacer avec son groupe lié ou la sélection (Alt : seule ; Maj : à l\'horizontale)'],
   ['← → ↑ ↓', 'Outil Déplacer : ajuster la position de 1 mm (Maj : 10 mm, Alt : 0,1 mm)'],
   ['Page↑ / Page↓', 'Outil Déplacer : ajuster sur le troisième axe'],
   ['G', 'Outil Déplacer'],

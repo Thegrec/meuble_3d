@@ -153,6 +153,8 @@ dialog .grid label { color: var(--muted); }
 dialog .grid .unit { color: var(--muted); font-size: 11px; }
 .template-dialog { max-width: 460px; }
 .template-dialog .note { color: var(--muted); font-size: 12px; line-height: 1.45; margin: -4px 0 10px; }
+.template-dialog .grid { grid-template-columns: 1fr 170px 26px; }
+.template-dialog select:disabled, .template-dialog input:disabled { opacity: 0.4; cursor: not-allowed; }
 dialog .error { color: var(--danger); min-height: 18px; margin-top: 8px; }
 dialog .actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 10px; }
 dialog .check { grid-column: 1 / -1; display: flex; gap: 6px; align-items: center; color: var(--text); }
@@ -250,6 +252,7 @@ select { padding: 3px 4px; }
 .cut-table tbody tr:nth-child(even) { background: rgba(255, 255, 255, 0.025); }
 .cut-table.totals { width: auto; min-width: 360px; }
 .cutlist-dialog h4 { margin: 14px 0 6px; font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.06em; }
+.cutlist-dialog ul.hardware { margin: 0; padding-left: 18px; line-height: 1.5; }
 .png-dialog { width: 430px; }
 .png-dialog .muted { margin: -4px 0 10px; }
 .png-sizes { border: 1px solid var(--border); border-radius: 6px; padding: 6px 10px 8px; margin: 0 0 10px; display: flex; flex-direction: column; gap: 6px; }

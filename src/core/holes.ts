@@ -6,6 +6,8 @@
 import { AXIS_NAMES, type Axis, type Vec3 } from './model';
 
 export type HoleShape = 'round' | 'square';
+export type HoleJoint = 'dowel' | 'biscuit' | 'hinge' | 'plate';
+const JOINTS: readonly string[] = ['dowel', 'biscuit', 'hinge', 'plate'];
 
 export interface BoardHole {
   shape: HoleShape;
@@ -19,6 +21,11 @@ export interface BoardHole {
   size: [number, number];
   /** Profondeur en mm ; null = traversant. */
   depth: number | null;
+  /**
+   * Perçage de quincaillerie : tourillon ou rainure de lamello (src/core/joinery.ts), boîtier de
+   * charnière Ø35 ou embase de charnière (src/core/doors.ts).
+   */
+  joint?: HoleJoint;
 }
 
 export const HOLE_SEGMENTS = 48;
@@ -81,6 +88,7 @@ export function normalizeHoles(raw: unknown, size?: Vec3): BoardHole[] {
       size: o.shape === 'round' ? [r3(s[0]), r3(s[0])] : [r3(s[0]), r3(s[1])],
       depth,
     };
+    if (typeof o.joint === 'string' && JOINTS.includes(o.joint)) hole.joint = o.joint as HoleJoint;
     if (size && isThrough(hole, size)) hole.depth = null;
     out.push(hole);
   }
@@ -90,7 +98,11 @@ export function normalizeHoles(raw: unknown, size?: Vec3): BoardHole[] {
 /** Texte court : « rond Ø35, prof. 13 mm » / « carré 40 × 40, traversant ». */
 export function describeHole(h: BoardHole): string {
   const n = (x: number) => String(x).replace('.', ',');
-  const shape = h.shape === 'round' ? `rond Ø${n(h.size[0])}` : `carré ${n(h.size[0])} × ${n(h.size[1])}`;
+  const shape = h.joint === 'hinge' ? `boîtier de charnière Ø${n(h.size[0])}`
+    : h.joint === 'plate' ? `embase de charnière Ø${n(h.size[0])}`
+    : h.joint === 'dowel' ? `tourillon Ø${n(h.size[0])}`
+    : h.joint === 'biscuit' ? `lamello ${n(Math.max(h.size[0], h.size[1]))} × ${n(Math.min(h.size[0], h.size[1]))}`
+    : h.shape === 'round' ? `rond Ø${n(h.size[0])}` : `carré ${n(h.size[0])} × ${n(h.size[1])}`;
   return `${shape}, ${h.depth === null ? 'traversant' : `prof. ${n(h.depth)} mm`}`;
 }
 
