@@ -378,7 +378,7 @@ La liste de découpe regroupe les planches identiques et donne pour chacune :
 - matériau et chants ;
 - quantité.
 
-Elle donne aussi la surface par matériau et la **quincaillerie** : tourillons, lamellos, charnières, paires de coulisses (longueur et épaisseur) et vérins à gaz. Les coulisses et les vérins n'apparaissent pas parmi les pièces à débiter. **Exporter CSV** enregistre les pièces pour un tableur.
+Elle donne aussi la surface par matériau et la **quincaillerie** : tourillons, lamellos, charnières, paires de coulisses (longueur et épaisseur), vérins à gaz et poignées (entraxe). Les coulisses, les vérins et les poignées n'apparaissent pas parmi les pièces à débiter. **Exporter CSV** enregistre les pièces pour un tableur.
 
 ---
 
@@ -407,6 +407,7 @@ Réglez les champs **(2)** :
 - **Portes** : une porte, ou deux portes qui s'ouvrent au milieu ;
 - **Charnières** : côté des charnières d'une porte seule ;
 - **Vérins à gaz** : un ou deux, pour un abattant seulement (le champ est grisé sinon) ;
+- **Poignée** : une poignée barre sur chaque porte (oui par défaut) ;
 - **Épaisseur** de la porte et **jeu** total autour d'elle.
 
 Cliquez sur **Insérer** **(3)**. La porte est dimensionnée sur le caisson et liée à lui. Les charnières sont percées automatiquement :
@@ -415,9 +416,13 @@ Cliquez sur **Insérer** **(3)**. La porte est dimensionnée sur le caisson et l
 - deux trous Ø5 pour chaque embase dans le côté du caisson (ou dans le dessus, pour un abattant) ;
 - de 2 à 5 charnières selon la hauteur de la porte, à 100 mm des extrémités.
 
+La poignée est une barre sur deux pieds, placée à 40 mm du chant qui s'ouvre et centrée sur la porte (près du bas pour un abattant). Elle est vissée au travers de la porte : deux trous Ø5 traversants, à 128 mm d'entraxe (96 ou 64 mm sur une petite porte).
+
 ![Porte ouverte à 90°](howto/25-porte-ouverte.png)
 
-Pour ouvrir la porte, utilisez la section **Ouverture** **(1)** des propriétés : saisissez un **angle**, ou cliquez sur **Fermer** ou **Ouvrir à 90°**. Une porte à charnières s'ouvre jusqu'à 110°. La section apparaît aussi quand le caisson entier est sélectionné.
+Pour ouvrir la porte, utilisez la section **Ouverture** **(1)** des propriétés : saisissez un **angle**, ou cliquez sur **Fermer** ou **Ouvrir à 90°**. Une porte à charnières s'ouvre jusqu'à 110° ; sa poignée pivote avec elle. La section apparaît aussi quand le caisson entier est sélectionné.
+
+Le bouton **Ajouter une poignée** / **Retirer la poignée** de la même section pose ou enlève la poignée, avec ses trous de vis. Supprimer une porte supprime aussi sa poignée.
 
 ![Abattant relevé à 80°](howto/26-abattant.png)
 

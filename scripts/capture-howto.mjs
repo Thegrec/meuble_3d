@@ -629,7 +629,7 @@ async function run() {
   const cx1 = await newCarcass({ largeur: 500, hauteur: 700, profondeur: 400, epaisseur: 18, fond: true, assemblage: 'dowel' });
   await page.click('#btn-tpl-porte');
   await page.waitForSelector('dialog[open]');
-  await fillDialog({ type: 'hinged', pose: 'applique', nombre: '1', cote: 'gauche', epaisseur: 18, jeu: 2 });
+  await fillDialog({ type: 'hinged', pose: 'applique', nombre: '1', cote: 'gauche', poignee: 'oui', epaisseur: 18, jeu: 2 });
   await camera([cx1 + 900, 1000, 1500], [cx1, 350, 0]);
   await annotate([{ sel: '#btn-tpl-porte', n: 1 }, { sel: 'dialog[open] .grid', n: 2 }, { sel: 'dialog[open] button.primary', n: 3 }]);
   await shot('24-porte-dialogue');
@@ -638,6 +638,7 @@ async function run() {
   await page.waitForFunction(() => !document.querySelector('dialog[open]'));
   const door = await ev(() => JSON.parse(JSON.stringify(window.meuble3d.project.boards.find((b) => b.door?.kind === 'hinged'))));
   check('porte en applique 498 × 698, 2 charnières', door?.size[0] === 498 && door.size[1] === 698 && door.holes.filter((h) => h.joint === 'hinge').length === 2, JSON.stringify(door?.size));
+  check('poignée posée (barre + 2 pieds)', (await ev((id) => window.meuble3d.project.boards.filter((b) => b.fixedTo === id).length, door?.id)) === 3);
   await page.click('.door-section .button-row button:last-child');
   await sleep(200);
   check('porte ouverte à 90°', (await ev(() => window.meuble3d.project.boards.find((b) => b.door?.kind === 'hinged').door.angle)) === 90);

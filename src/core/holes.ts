@@ -6,8 +6,8 @@
 import { AXIS_NAMES, type Axis, type Vec3 } from './model';
 
 export type HoleShape = 'round' | 'square';
-export type HoleJoint = 'dowel' | 'biscuit' | 'hinge' | 'plate';
-const JOINTS: readonly string[] = ['dowel', 'biscuit', 'hinge', 'plate'];
+export type HoleJoint = 'dowel' | 'biscuit' | 'hinge' | 'plate' | 'handle';
+const JOINTS: readonly string[] = ['dowel', 'biscuit', 'hinge', 'plate', 'handle'];
 
 export interface BoardHole {
   shape: HoleShape;
@@ -100,6 +100,7 @@ export function describeHole(h: BoardHole): string {
   const n = (x: number) => String(x).replace('.', ',');
   const shape = h.joint === 'hinge' ? `boîtier de charnière Ø${n(h.size[0])}`
     : h.joint === 'plate' ? `embase de charnière Ø${n(h.size[0])}`
+    : h.joint === 'handle' ? `vis de poignée Ø${n(h.size[0])}`
     : h.joint === 'dowel' ? `tourillon Ø${n(h.size[0])}`
     : h.joint === 'biscuit' ? `lamello ${n(Math.max(h.size[0], h.size[1]))} × ${n(Math.min(h.size[0], h.size[1]))}`
     : h.shape === 'round' ? `rond Ø${n(h.size[0])}` : `carré ${n(h.size[0])} × ${n(h.size[1])}`;

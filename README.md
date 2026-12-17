@@ -86,7 +86,7 @@ WEBKIT_DISABLE_DMABUF_RENDERER=1 ./Meuble3D_*_amd64.AppImage
    - **Grille** : arrondit les positions au pas choisi (10 mm par défaut) ;
    - **Bord à bord** : colle une planche contre ses voisines.
 6. **Usiner et assembler** (groupe **Liaisons**) : **Profil d'arête** (`P` : quart de rond, chanfrein, feuillure), **Percer** (`T`), **Rainurer** (`U`) et **Assembler** (`A`). Ce dernier perce automatiquement des **tourillons** ou des **lamellos** entre les planches sélectionnées qui se touchent ; le nombre de perçages dépend de la longueur de la jonction. Les gabarits **Caisson** et **Étagère** sont assemblés par tourillons dès l'insertion (au choix : lamellos ou aucun). La liste de découpe compte la quincaillerie.
-7. **Portes, abattants et tiroirs** : sélectionnez un caisson puis **Porte** pour l'habiller d'une porte à charnières (une ou deux, en applique ou encastrée ; boîtiers Ø35 et embases percés automatiquement) ou d'un abattant à vérins à gaz. L'angle d'ouverture se règle dans **Propriétés › Ouverture**. Le **Tiroir** reçoit deux coulisses dont on règle l'épaisseur (0 = sans).
+7. **Portes, abattants et tiroirs** : sélectionnez un caisson puis **Porte** pour l'habiller d'une porte à charnières (une ou deux, en applique ou encastrée ; boîtiers Ø35 et embases percés automatiquement) ou d'un abattant à vérins à gaz, avec ou sans poignée (barre vissée, 2 × Ø5 ; bouton Ajouter / Retirer la poignée). L'angle d'ouverture se règle dans **Propriétés › Ouverture**. Le **Tiroir** reçoit deux coulisses dont on règle l'épaisseur (0 = sans).
 5. **Vues** : orbite, face, dessus, côté. **Cadrer tout** (`F`) recentre la vue.
 
 **Souris** (vue 3D) :

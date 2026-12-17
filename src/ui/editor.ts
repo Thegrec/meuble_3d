@@ -17,7 +17,7 @@ import { BoardMeshes } from '../scene/boardMeshes';
 import { MaterialResolver } from '../scene/materials';
 import { Gizmo, type GizmoMode } from '../scene/gizmo';
 import { EdgeHighlight } from '../scene/edgeHighlight';
-import { hardwareList, setDoorAngle } from '../core/doors';
+import { HANDLE_SECTION, handleFor, hardwareList, setDoorAngle } from '../core/doors';
 import { BISCUITS, DEFAULT_JOINT_OPTIONS, planJoinery, type JointKind, type JointOptions } from '../core/joinery';
 import { describeGroove, grooveAt, grooveFits, normalizeGrooves, type BoardGroove } from '../core/grooves';
 import { describeHole, holeFaceName, holePlaneAxes, normalizeHoles, type BoardHole, type HoleShape } from '../core/holes';
@@ -193,6 +193,8 @@ export class Editor {
       drill: () => this.startDrill(),
       groove: () => this.startGroove(),
       doorAngle: (id, angle) => this.setDoorOpening(id, angle),
+      hasHandle: (id) => this.project.boards.some((b) => b.fixedTo === id),
+      doorHandle: (id, on) => this.setDoorHandle(id, on),
     });
     this.libraryPanel = new LibraryPanel($('library'), this.library, {
       importFiles: () => void this.importMaterials(false),
@@ -992,9 +994,37 @@ export class Editor {
     const doors = boards.filter((b) => b.door);
     this.selection = doors.map((b) => b.id);
     this.commit();
-    const hinges = doors.reduce((n, d) => n + (d.holes ?? []).length, 0);
-    const pistons = boards.length - doors.length;
-    this.status(`${doors.length > 1 ? `${doors.length} portes ajoutées` : `« ${doors[0].name} » ajouté${doors[0].door?.kind === 'flap' ? '' : 'e'}`} : ${hinges} charnière(s)${pistons ? `, ${pistons} vérin(s)` : ''}. Ouverture : Propriétés › Ouverture (aussi en sélectionnant le caisson).`);
+    const hinges = doors.reduce((n, d) => n + (d.holes ?? []).filter((h) => h.joint === 'hinge').length, 0);
+    const pistons = boards.filter((b) => b.hardware === 'piston').length;
+    const handles = doors.filter((d) => boards.some((b) => b.fixedTo === d.id)).length;
+    this.status(`${doors.length > 1 ? `${doors.length} portes ajoutées` : `« ${doors[0].name} » ajouté${doors[0].door?.kind === 'flap' ? '' : 'e'}`} : ${hinges} charnière(s)${pistons ? `, ${pistons} vérin(s)` : ''}${handles ? `, ${handles} poignée(s)` : ''}. Ouverture et poignée : Propriétés › Ouverture (aussi en sélectionnant le caisson).`);
+  }
+
+  /** Pose ou retire la poignée d'une porte (pièces liées au groupe de la porte, trous de vis). */
+  setDoorHandle(id: string, on: boolean): void {
+    const door = this.project.boards.find((x) => x.id === id);
+    if (!door?.door) return;
+    const has = this.project.boards.some((b) => b.fixedTo === id);
+    if (on === has) return;
+    if (!on) {
+      this.project.boards = this.project.boards.filter((b) => b.fixedTo !== id);
+      door.holes = (door.holes ?? []).filter((h) => h.joint !== 'handle');
+      this.selection = this.selection.filter((s) => this.project.boards.some((b) => b.id === s));
+      cleanupGroups(this.project.boards);
+      this.commit();
+      this.status(`Poignée de « ${door.name} » retirée.`);
+      return;
+    }
+    const hd = handleFor(door);
+    if (!hd) {
+      this.status(`Poignée : pas de place sur « ${door.name} » (porte trop petite, ou trous de vis gênés par une charnière, un profil ou un autre trou).`, true);
+      return;
+    }
+    door.holes = [...(door.holes ?? []), ...hd.holes];
+    this.project.boards.push(...hd.parts);
+    linkBoards(this.project.boards, [door.id, ...hd.parts.map((b) => b.id)], door.groupId ?? newId('g'));
+    this.commit();
+    this.status(`Poignée posée sur « ${door.name} » (entraxe ${Math.max(...hd.parts[0].size) - 2 * HANDLE_SECTION} mm, 2 trous Ø5).`);
   }
 
   /** Ouvre (ou ferme) une porte : angle en degrés, 0 = fermée. Une entrée d'historique. */
@@ -1038,6 +1068,7 @@ export class Editor {
     // Vérins copiés avec leur abattant : reliés à la copie de l'abattant.
     const copyOf = new Map(src.map((b, i) => [b.id, copies[i].id]));
     for (const c of copies) if (c.piston && copyOf.has(c.piston.door)) c.piston = { ...c.piston, door: copyOf.get(c.piston.door)! };
+    for (const c of copies) if (c.fixedTo) c.fixedTo = copyOf.get(c.fixedTo);
     this.project.boards.push(...copies);
     this.selection = copies.map((c) => c.id);
     this.commit();
@@ -1048,7 +1079,8 @@ export class Editor {
     if (this.selection.length === 0) return;
     const n = this.selection.length;
     const del = new Set(this.selection);
-    this.project.boards = this.project.boards.filter((b) => !del.has(b.id));
+    // Une poignée part avec sa porte.
+    this.project.boards = this.project.boards.filter((b) => !del.has(b.id) && !(b.fixedTo && del.has(b.fixedTo)));
     cleanupGroups(this.project.boards);
     this.selection = [];
     this.commit();

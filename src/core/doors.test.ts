@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { cloneBoard, type Board, type Vec3 } from './model';
 import { caisson, slideLength, tiroir, DEFAULT_TIROIR, TemplateError } from './templates';
-import { DEFAULT_DOOR, fitDoors, hardwareList, hingeCount, hingePositions, normalizeDoor, pistonPose, setDoorAngle, type DoorParams } from './doors';
+import { DEFAULT_DOOR, fitDoors, handleFor, handleSpacing, hardwareList, hingeCount, hingePositions, normalizeDoor, pistonPose, setDoorAngle, type DoorParams } from './doors';
 import { boardAabb, rotationMatrix, unionAabb } from './snap';
 import { holePlaneAxes, type BoardHole } from './holes';
 import { buildCutList } from './cutlist';
@@ -216,5 +216,86 @@ describe('quincaillerie et fichier', () => {
     expect(back[1].piston).toEqual(r.boards[1].piston);
     expect(back[1].hardware).toBe('piston');
     expect(normalizeDoor({ kind: 'x', edge: 1 })).toBeUndefined();
+  });
+});
+
+describe('poignée', () => {
+  const near = (a: number[], b: number[]) => a.forEach((x, i) => expect(x).toBeCloseTo(b[i], 3));
+
+  it('porte à charnières à gauche : barre verticale à 40 mm du chant droit, 2 vis Ø5 traversantes', () => {
+    const r = fit({ poignee: true });
+    const door = r.boards.find((b) => b.door)!;
+    const parts = r.boards.filter((b) => b.fixedTo === door.id);
+    expect(parts).toHaveLength(3);
+    expect(parts.every((b) => b.hardware === 'handle')).toBe(true);
+    const bar = parts[0];
+    expect(bar.size).toEqual([12, 152, 12]);
+    near(bar.position, [door.position[0] + 299 - 40, door.position[1], door.position[2] + 9 + 20 + 6]);
+    const screws = door.holes!.filter((h) => h.joint === 'handle');
+    expect(screws.map((h) => h.center)).toEqual([[558, 359 - 64], [558, 359 + 64]]);
+    expect(screws.every((h) => h.depth === null && h.side === 1 && h.axis === 2)).toBe(true);
+    expect(door.holes!.filter((h) => h.joint === 'hinge')).toHaveLength(2);
+  });
+
+  it('charnières à droite, deux portes : poignées côté ouverture', () => {
+    const right = fit({ poignee: true, cote: 'droite' });
+    const d = right.boards.find((b) => b.door)!;
+    expect(right.boards.find((b) => b.fixedTo === d.id)!.position[0]).toBeCloseTo(d.position[0] - 259, 3);
+    const two = fit({ poignee: true, nombre: 2 });
+    const [l, r] = two.boards.filter((b) => b.door);
+    const bar = (id: string) => two.boards.find((b) => b.fixedTo === id)!;
+    expect(bar(l.id).position[0]).toBeGreaterThan(l.position[0]);
+    expect(bar(r.id).position[0]).toBeLessThan(r.position[0]);
+  });
+
+  it('abattant : barre horizontale près du chant bas', () => {
+    const r = fit({ type: 'flap', poignee: true });
+    const flap = r.boards.find((b) => b.door)!;
+    const bar = r.boards.find((b) => b.fixedTo === flap.id)!;
+    expect(bar.size).toEqual([152, 12, 12]);
+    expect(bar.position[1]).toBeCloseTo(flap.position[1] - (359 - 40), 3);
+  });
+
+  it('suit la porte à l\'ouverture et revient à sa place', () => {
+    const r = fit({ poignee: true });
+    const door = r.boards.find((b) => b.door)!;
+    const parts = r.all.filter((b) => b.fixedTo === door.id);
+    const before = parts.map((b) => [...b.position]);
+    const dist = (b: Board) => Math.hypot(...b.position.map((x, i) => x - door.position[i]));
+    const d0 = parts.map(dist);
+    setDoorAngle(r.all, door.id, 90);
+    parts.forEach((b, i) => {
+      expect(dist(b)).toBeCloseTo(d0[i], 3);
+      near(b.rotation, door.rotation);
+    });
+    expect(parts[0].position[2]).toBeGreaterThan(before[0][2] + 300);
+    setDoorAngle(r.all, door.id, 0);
+    parts.forEach((b, i) => near(b.position, before[i]));
+  });
+
+  it('posée sur une porte déjà ouverte : orientée comme elle', () => {
+    const r = fit({});
+    const door = r.boards[0];
+    setDoorAngle(r.all, door.id, 60);
+    const hd = handleFor(door)!;
+    near(hd.parts[0].rotation, door.rotation);
+  });
+
+  it('porte trop petite : pas de poignée ; entraxe selon la place', () => {
+    expect(handleSpacing(200)).toBe(128);
+    expect(handleSpacing(170)).toBe(96);
+    expect(handleSpacing(100)).toBeNull();
+  });
+
+  it('quincaillerie, liste de découpe et fichier', () => {
+    const r = fit({ poignee: true, nombre: 2 });
+    expect(hardwareList(r.all)).toContain('2 poignées entraxe 128 mm');
+    expect(buildCutList(r.all).rows.flatMap((x) => x.names).some((n) => n.startsWith('Poignée'))).toBe(false);
+    const json = serializeProjectJson(buildProjectJson({ name: 'p', boards: r.all }, []).json);
+    const back = parseProjectJson(json).boards;
+    const bar = back.find((b) => b.name.startsWith('Poignée'))!;
+    expect(bar.hardware).toBe('handle');
+    expect(back.find((b) => b.id === bar.fixedTo)?.door).toBeTruthy();
+    expect(back.find((b) => b.door)!.holes!.some((h) => h.joint === 'handle')).toBe(true);
   });
 });

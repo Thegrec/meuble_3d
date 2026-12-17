@@ -7,7 +7,8 @@
  *   leurs embases (2 × Ø5, à 37 mm de l'avant, dans la planche du caisson qui les reçoit).
  * - Ouverture : la porte pivote autour de son arête-charnière (`DoorMotion`), les vérins suivent
  *   (`setDoorAngle`) : corps fixé au caisson, tige à un point de la porte, longueur variable.
- * - `hardwareList` : quincaillerie à prévoir (tourillons, lamellos, charnières, coulisses, vérins).
+ * - `handleFor` : poignée (barre sur deux pieds, vissée au travers de la porte), qui pivote avec elle.
+ * - `hardwareList` : quincaillerie à prévoir (tourillons, lamellos, charnières, coulisses, vérins, poignées).
  *
  * Charnières : 2 jusqu'à 900 mm, 3 jusqu'à 1 600, 4 jusqu'à 2 000, 5 au-delà, à 100 mm des bouts.
  */
@@ -32,6 +33,8 @@ export interface DoorParams {
   jeu: number;
   /** Abattant : nombre de vérins (1 ou 2). */
   verins: 1 | 2;
+  /** Poignée sur chaque porte. */
+  poignee?: boolean;
 }
 
 export const DEFAULT_DOOR: DoorParams = { type: 'hinged', pose: 'applique', nombre: 1, cote: 'gauche', epaisseur: 18, jeu: 2, verins: 2 };
@@ -45,6 +48,11 @@ export const CUP_DEPTH = 13;
 export const PLATE_SETBACK = 37;
 export const PISTON_DIAMETER = 15;
 const PLATE_HOLE = 5;
+/** Poignée : section de la barre et des pieds, saillie (hauteur des pieds), recul depuis le chant libre. */
+export const HANDLE_SECTION = 12;
+export const HANDLE_STANDOFF = 20;
+export const HANDLE_INSET = 40;
+const HANDLE_SCREW = 5;
 const PLATE_DEPTH = 10;
 /** Masse volumique du panneau pour estimer le poids d'un abattant (kg/m³). */
 const PANEL_DENSITY = 700;
@@ -218,6 +226,14 @@ export function fitDoors(carcass: Board[], p: DoorParams, prefix = 'Porte'): Doo
     return door;
   };
 
+  const withHandle = (door: Board) => {
+    if (!p.poignee) return;
+    const hd = handleFor(door);
+    if (!hd) return;
+    door.holes = [...(door.holes ?? []), ...hd.holes];
+    out.push(...hd.parts);
+  };
+
   if (p.type === 'hinged') {
     if (p.nombre === 2) {
       const mid = (x0 + x1) / 2;
@@ -226,12 +242,14 @@ export function fitDoors(carcass: Board[], p: DoorParams, prefix = 'Porte'): Doo
     } else {
       out.push(makeDoor(prefix, x0, x1, 'hinged', p.cote));
     }
+    for (const d of out.slice()) withHandle(d);
     return { boards: out, holes };
   }
 
   // Abattant relevable : charnières en haut, vérins de chaque côté (corps sur le caisson).
   const flap = makeDoor(prefix === 'Porte' ? 'Abattant' : prefix, x0, x1, 'flap', 'haut');
   out.push(flap);
+  withHandle(flap);
   const h = y1 - y0;
   const yHinge = y1;
   const r = Math.min(0.3 * h, 150);
@@ -257,6 +275,63 @@ export function fitDoors(carcass: Board[], p: DoorParams, prefix = 'Porte'): Doo
   return { boards: out, holes };
 }
 
+/** Entraxe des vis de poignée (mm) selon la longueur disponible le long de la porte. */
+export function handleSpacing(length: number): number | null {
+  for (const e of [128, 96, 64]) if (length >= e + 2 * HANDLE_SECTION + 40) return e;
+  return null;
+}
+
+/**
+ * Poignée d'une porte : barre parallèle à l'arête-charnière, à HANDLE_INSET du chant opposé (côté
+ * qui s'ouvre), centrée le long de la porte, posée sur deux pieds devant la face avant (+Z locale).
+ * Pièces orientées comme la porte (même ouverte) ; deux trous de vis Ø5 traversants dans la porte.
+ * Null si la porte est trop petite ou si les trous ne tiennent pas (charnière, profil, autre trou).
+ */
+export function handleFor(door: Board): { parts: Board[]; holes: BoardHole[] } | null {
+  const m = door.door;
+  if (!m) return null;
+  const a = Math.floor(m.edge / 4) as Axis;
+  if (a === 2) return null;
+  const k: Axis = a === 0 ? 1 : 0;
+  // Signe, sur l'axe k, de l'arête-charnière (premier des deux autres axes croissants si k < 2).
+  const order = [[-1, -1], [1, -1], [-1, 1], [1, 1]][m.edge % 4];
+  const hingeSign = order[0];
+  const e = handleSpacing(door.size[a]);
+  if (e === null || door.size[k] < 2 * HANDLE_INSET) return null;
+  const s = HANDLE_SECTION;
+  const t = door.size[2];
+  const across = -hingeSign * (door.size[k] / 2 - HANDLE_INSET);
+  const holes: BoardHole[] = [];
+  const [o1, o2] = holePlaneAxes(2);
+  for (const d of [-e / 2, e / 2]) {
+    const local: Vec3 = [0, 0, 0];
+    local[a] = d;
+    local[k] = across;
+    const h: BoardHole = { shape: 'round', axis: 2, side: 1, center: [local[o1] + door.size[o1] / 2, local[o2] + door.size[o2] / 2], size: [HANDLE_SCREW, HANDLE_SCREW], depth: null, joint: 'handle' };
+    if (!holeFits(door.size, door.profiles, h, [...(door.holes ?? []), ...holes])) return null;
+    holes.push(h);
+  }
+  const part = (name: string, size: Vec3, local: Vec3): Board => {
+    const b = createBoard({ name, size, position: worldPoint(door, local), rotation: [...door.rotation] as Vec3 });
+    b.hardware = 'handle';
+    b.fixedTo = door.id;
+    return b;
+  };
+  const barSize: Vec3 = [0, 0, s];
+  barSize[a] = e + 2 * s;
+  barSize[k] = s;
+  const barAt: Vec3 = [0, 0, t / 2 + HANDLE_STANDOFF + s / 2];
+  barAt[k] = across;
+  const parts = [part(`Poignée — ${door.name}`, barSize, barAt)];
+  for (const d of [-e / 2, e / 2]) {
+    const at: Vec3 = [0, 0, t / 2 + HANDLE_STANDOFF / 2];
+    at[a] = d;
+    at[k] = across;
+    parts.push(part(`Poignée — ${door.name} (pied)`, [s, s, HANDLE_STANDOFF], at));
+  }
+  return { parts, holes };
+}
+
 /**
  * Ouvre une porte de `angle` degrés (0 = fermée, borné à DOOR_MAX_ANGLE) : rotation autour de son
  * arête-charnière, puis les vérins qui lui sont reliés suivent. Modifie les planches en place ;
@@ -270,9 +345,13 @@ export function setDoorAngle(boards: Board[], doorId: string, angle: number): bo
   const delta = target - m.angle;
   if (Math.abs(delta) > 1e-9) {
     const e = boardEdges(door)[m.edge];
-    const pose = rotateAboutLine(door, e.a, [e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]], delta * m.sign);
-    door.position = pose.position;
-    door.rotation = pose.rotation;
+    const dir: Vec3 = [e.b[0] - e.a[0], e.b[1] - e.a[1], e.b[2] - e.a[2]];
+    for (const b of boards) {
+      if (b !== door && b.fixedTo !== doorId) continue;
+      const pose = rotateAboutLine(b, e.a, dir, delta * m.sign);
+      b.position = pose.position;
+      b.rotation = pose.rotation;
+    }
   }
   m.angle = Math.round(target * 1000) / 1000;
   for (const p of boards) {
@@ -321,6 +400,13 @@ export function hardwareList(boards: Board[]): string[] {
     slides.set(key, (slides.get(key) ?? 0) + 1);
   }
   for (const [key, k] of slides) lines.push(`${plural(Math.ceil(k / 2), 'paire')} de coulisses ${key}`);
+  const handles = new Map<number, number>();
+  for (const b of boards) {
+    if (b.hardware !== 'handle' || Math.max(...b.size) <= HANDLE_STANDOFF + 1) continue;
+    const e = Math.max(...b.size) - 2 * HANDLE_SECTION;
+    handles.set(e, (handles.get(e) ?? 0) + 1);
+  }
+  for (const [e, k] of handles) lines.push(`${plural(k, 'poignée')} entraxe ${n(e)} mm`);
   for (const door of boards.filter((b) => b.door?.kind === 'flap')) {
     const k = boards.filter((b) => b.piston?.door === door.id).length;
     if (!k) continue;

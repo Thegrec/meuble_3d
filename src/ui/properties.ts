@@ -29,6 +29,10 @@ export interface PropertiesHandlers {
   groove(): void;
   /** Ouvre une porte à l'angle donné (degrés, 0 = fermée). */
   doorAngle(id: string, angle: number): void;
+  /** La porte a-t-elle une poignée ? */
+  hasHandle(id: string): boolean;
+  /** Pose (true) ou retire (false) la poignée d'une porte. */
+  doorHandle(id: string, on: boolean): void;
 }
 
 type VecField = 'size' | 'position' | 'rotation';
@@ -40,6 +44,7 @@ export class PropertiesPanel {
   private thickEl: HTMLElement | null = null;
   private grainSel: HTMLSelectElement | null = null;
   private doorInput: HTMLInputElement | null = null;
+  private handleBtn: HTMLButtonElement | null = null;
   private grainInfo: HTMLElement | null = null;
   private builtCylinder = false;
   private profileInfo: HTMLElement | null = null;
@@ -126,6 +131,7 @@ export class PropertiesPanel {
     });
 
     this.doorInput = null;
+    this.handleBtn = null;
     this.thickEl = h('div', { className: 'thick info' });
     const dims = cyl
       ? vecSet('Dimensions', 'size', ['Ø haut X', 'Hauteur Y', 'Ø haut Z'], 'mm')
@@ -180,8 +186,9 @@ export class PropertiesPanel {
   }
 
   private buildDoor(b: Board): HTMLElement {
-    const { el, input } = this.doorFieldset(b, false);
+    const { el, input, handle } = this.doorFieldset(b, false);
     this.doorInput = input;
+    this.handleBtn = handle;
     return el;
   }
 
@@ -189,7 +196,7 @@ export class PropertiesPanel {
    * Section « Ouverture » d'une porte : angle (0 = fermée) et boutons Fermer / Ouvrir.
    * `compact` : dans une sélection de plusieurs planches (nom de la porte en titre).
    */
-  private doorFieldset(b: Board, compact: boolean): { el: HTMLElement; input: HTMLInputElement } {
+  private doorFieldset(b: Board, compact: boolean): { el: HTMLElement; input: HTMLInputElement; handle: HTMLButtonElement } {
     const id = b.id;
     const max = DOOR_MAX_ANGLE[b.door!.kind];
     const input = h('input', { type: 'text', inputMode: 'decimal', className: 'door-angle', value: String(round(b.door!.angle, 1)).replace('.', ',') });
@@ -209,13 +216,23 @@ export class PropertiesPanel {
     close.addEventListener('click', () => this.handlers.doorAngle(id, 0));
     const open = h('button', { type: 'button', title: `Ouvrir à 90° (au plus ${max}°)` }, 'Ouvrir à 90°');
     open.addEventListener('click', () => this.handlers.doorAngle(id, 90));
+    const handle = h('button', { type: 'button', className: 'door-handle' });
+    this.labelHandle(handle, id);
+    handle.addEventListener('click', () => this.handlers.doorHandle(id, !this.handlers.hasHandle(id)));
     const kind = b.door!.kind === 'flap' ? 'Abattant relevable (charnières en haut, vérins)' : 'Porte à charnières';
     const el = h('fieldset', { className: 'door-section' },
       h('legend', {}, compact ? `Ouverture — ${b.name}` : 'Ouverture'),
       h('div', { className: 'row' }, h('label', {}, 'Angle'), input, h('span', { className: 'unit' }, '°')),
       h('div', { className: 'button-row' }, close, open),
+      h('div', { className: 'button-row' }, handle),
       h('p', { className: 'info small' }, `${kind} : de 0 (fermée) à ${max}°.`));
-    return { el, input };
+    return { el, input, handle };
+  }
+
+  private labelHandle(btn: HTMLButtonElement, id: string): void {
+    const on = this.handlers.hasHandle(id);
+    btn.textContent = on ? 'Retirer la poignée' : 'Ajouter une poignée';
+    btn.title = on ? 'Retirer la poignée et ses trous de vis' : 'Poignée barre, à 40 mm du chant qui s\'ouvre, vissée au travers de la porte (2 × Ø5)';
   }
 
   /** Section « Arêtes » : résumé des profils, accès au mode de choix, retrait de tous les profils. */
@@ -399,6 +416,7 @@ export class PropertiesPanel {
     };
     set('name', b.name);
     if (this.doorInput && b.door && document.activeElement !== this.doorInput) this.doorInput.value = String(round(b.door.angle, 1)).replace('.', ',');
+    if (this.handleBtn && b.door) this.labelHandle(this.handleBtn, b.id);
     for (let i = 0; i < 3; i++) {
       set(`size${i}`, String(round(b.size[i], 2)));
       set(`position${i}`, String(round(b.position[i], 2)));

@@ -78,10 +78,11 @@ const PORTE_DEF: TemplateDef = {
     { key: 'nombre', label: 'Portes', type: 'select', options: [['1', 'Une porte'], ['2', 'Deux portes']], enabledIf: (v) => v.type === 'hinged' },
     { key: 'cote', label: 'Charnières', type: 'select', options: [['gauche', 'À gauche'], ['droite', 'À droite']], enabledIf: (v) => v.type === 'hinged' && v.nombre === '1' },
     { key: 'verins', label: 'Vérins à gaz', type: 'select', options: [['2', 'Deux'], ['1', 'Un']], enabledIf: (v) => v.type === 'flap' },
+    { key: 'poignee', label: 'Poignée', type: 'select', options: [['oui', 'Oui'], ['non', 'Non']] },
     { key: 'epaisseur', label: 'Épaisseur de la porte', unit: 'mm' },
     { key: 'jeu', label: 'Jeu autour de la porte', unit: 'mm' },
   ],
-  defaults: { ...DEFAULT_DOOR, nombre: '1', verins: '2' },
+  defaults: { ...DEFAULT_DOOR, nombre: '1', verins: '2', poignee: 'oui' },
   build: (v, ctx) => {
     const params: DoorParams = {
       type: v.type === 'flap' ? 'flap' : 'hinged',
@@ -89,6 +90,7 @@ const PORTE_DEF: TemplateDef = {
       nombre: v.nombre === '2' ? 2 : 1,
       cote: v.cote === 'droite' ? 'droite' : 'gauche',
       verins: v.verins === '1' ? 1 : 2,
+      poignee: v.poignee !== 'non',
       epaisseur: Number(v.epaisseur),
       jeu: Number(v.jeu),
     };

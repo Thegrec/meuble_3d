@@ -257,7 +257,8 @@ export function normalizeBoard(raw: unknown, usedIds: Set<string>, names: string
     if (door) board.door = door;
   }
   // Quincaillerie représentée (coulisse, vérin) et lien d'un vérin à son abattant.
-  if (raw.hardware === 'slide' || raw.hardware === 'piston') board.hardware = raw.hardware;
+  if (raw.hardware === 'slide' || raw.hardware === 'piston' || raw.hardware === 'handle') board.hardware = raw.hardware;
+  if (typeof raw.fixedTo === 'string' && raw.fixedTo) board.fixedTo = raw.fixedTo;
   const piston = normalizePiston(raw.piston);
   if (piston) board.piston = piston;
   return board;

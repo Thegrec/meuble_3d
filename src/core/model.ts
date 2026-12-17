@@ -47,6 +47,8 @@ export interface Board {
   hardware?: HardwareKind;
   /** Vérin : relié à une porte (point d'attache en coordonnées locales de la porte). */
   piston?: PistonLink;
+  /** Pièce fixée sur une porte (poignée) : identifiant de la porte, avec laquelle elle pivote. */
+  fixedTo?: string;
 }
 
 export type DoorKind = 'hinged' | 'flap';
@@ -59,7 +61,7 @@ export interface DoorMotion {
   angle: number;
 }
 
-export type HardwareKind = 'slide' | 'piston';
+export type HardwareKind = 'slide' | 'piston' | 'handle';
 
 export interface PistonLink {
   /** Identifiant de la porte (abattant) qui porte la tige du vérin. */
